@@ -60,6 +60,26 @@ def util_zarr_path(yr, root=UTIL_ROOT):
     return os.path.join(root, 'daily', f'cper_util_{yr}.zarr')
 
 
+def read_netcdf(path, **kwargs):
+    """Load a netCDF fully into memory and close the file, so no open handle
+    (and HDF5 lock) is left behind to block a later rewrite."""
+    with xr.open_dataset(path, **kwargs) as ds:
+        return ds.load()
+
+
+def write_netcdf(ds, path):
+    """
+    Write via a temp file + atomic rename. Overwrites even if another process
+    (e.g. a different notebook kernel) still holds the old file open, since
+    that process keeps the old inode rather than locking the path.
+    """
+    tmp = path + '.tmp'
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    ds.to_netcdf(tmp)
+    os.replace(tmp, path)
+
+
 def open_hls_year(yr, variables=('Biomass', 'NDVI'), prefix=PREFIX, chunks=None):
     """
     Open the hls_nrt temporal zarr store for one year and return the requested
