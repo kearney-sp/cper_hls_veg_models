@@ -25,7 +25,6 @@ import os
 import numpy as np
 import pandas as pd
 import xarray as xr
-from scipy.interpolate import PchipInterpolator
 
 HLS_NRT_ROOT = os.environ.get('HLS_NRT_ROOT', '/90daydata/cper_neon_aop/hls_nrt')
 UTIL_ROOT = os.environ.get('UTIL_ROOT', '/90daydata/cper_neon_aop/utilization')
@@ -226,6 +225,11 @@ def rap16_to_daily_cum(prod16, end_doy, n_days, start_doy=None, axis=0):
     start_doy : optional 1-based first day of the first period; defaults to
                 end_doy[0] - 15
     """
+    # imported here, not at module level: dask workers unpickle util_funcs to
+    # run calc_sos_1d, and on Atlas scipy can fail to load in worker processes
+    # (system libstdc++ older than the conda env's; GLIBCXX_3.4.30 not found)
+    from scipy.interpolate import PchipInterpolator
+
     prod16 = np.moveaxis(np.asarray(prod16, dtype='float64'), axis, 0)
     end_doy = np.minimum(np.asarray(end_doy, dtype='float64'), n_days)
     if start_doy is None:
