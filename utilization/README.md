@@ -33,6 +33,7 @@ Other details:
 | `03_utilization_daily.ipynb` | `hls_nrt_env` | `$UTIL_ROOT/daily/cper_util_{yr}.zarr` (date, y, x; EPSG:5070) |
 | `04_pasture_summaries.ipynb` | `hls_nrt_env` | `outputs/cper_pasture_utilization_2015_2025.csv` |
 | `05_validation.ipynb` | `hls_nrt_env` | figures and tables (reference loss, scale check, timing, stocking, LTGI ranking) |
+| `06_carm_trm_evenness.ipynb` | `hls_nrt_env` | `outputs/cper_carm_trm_evenness_2015_2023.csv`, `..._stats_2015_2023.csv`, `outputs/figs/carm_trm_evenness/` (Camargo evenness of biomass, production and utilization, CARM vs TRM) |
 
 Paths:
 
@@ -44,7 +45,8 @@ Shared code:
 
 - `util_funcs.py`: SOS, base biomass, RAP smoothing, utilization, pasture and exclosure masks, grazing records.
 - `rap_funcs.py`: Earth Engine download, NPP→biomass conversion, and the RAP API client.
-- `test_util_funcs.py`: run `python test_util_funcs.py` from this folder.
+- `evenness_funcs.py`: CARM/TRM blocks and comparison dates, Camargo evenness, paired CARM vs TRM tests, block maps.
+- `test_util_funcs.py`, `test_evenness_funcs.py`: run `python test_util_funcs.py` (and `test_evenness_funcs.py`) from this folder.
 
 ## Known caveats and things to verify on the first run
 
