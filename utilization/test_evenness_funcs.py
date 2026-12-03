@@ -134,6 +134,68 @@ def test_add_qc():
     assert q.loc[4, 'qc_note'] == 'CARM pasture rested'
 
 
+def _moran_bruteforce(img, mask, res, d_lo, d_hi):
+    iy, ix = np.where(mask & np.isfinite(img))
+    x = img[iy, ix]
+    z = x - x.mean()
+    d = res * np.hypot(iy[:, None] - iy[None, :], ix[:, None] - ix[None, :])
+    w = ((d > d_lo) & (d <= d_hi)).astype(float)
+    return len(x) / w.sum() * (z @ w @ z) / (z @ z)
+
+
+def test_morans_i_matches_bruteforce():
+    rng = np.random.default_rng(4)
+    yy, xx = np.mgrid[0:25, 0:30]
+    img = np.sin(xx / 4.0) + 0.5 * np.cos(yy / 3.0) + rng.normal(0, 0.4, xx.shape)
+    img[3:6, 10:14] = np.nan                      # missing pixels
+    mask = (yy - 12) ** 2 / 150 + (xx - 15) ** 2 / 200 < 1   # irregular pasture
+    out = ef.morans_i_bands(img, mask, res=30.0, bands=(60, 120, 240))
+    edges = [0, 60, 120, 240]
+    for k, (lo, hi) in zip(['moran_60', 'moran_120', 'moran_240'], zip(edges[:-1], edges[1:])):
+        np.testing.assert_allclose(out[k], _moran_bruteforce(img, mask, 30.0, lo, hi), rtol=1e-10)
+
+
+def test_morans_i_patterns():
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:40, 0:40]
+    full = np.ones((40, 40), bool)
+    smooth = ef.morans_i_bands(xx + yy + rng.normal(0, 1, xx.shape), full, bands=(60, 240))
+    assert smooth['moran_60'] > 0.9
+    noise = ef.morans_i_bands(rng.normal(0, 1, xx.shape), full, bands=(60, 240))
+    assert abs(noise['moran_60']) < 0.05 and abs(noise['moran_240']) < 0.05
+    # rook neighbours only (30 m band): a checkerboard is perfectly negative
+    checker = ef.morans_i_bands(((xx + yy) % 2).astype(float), full, bands=(30,))
+    np.testing.assert_allclose(checker['moran_30'], -1.0)
+    # shifting the values (e.g. adding 100) changes nothing
+    a = ef.morans_i_bands(xx * 1.0 - 50, full)
+    b = ef.morans_i_bands(xx * 1.0 + 50, full)
+    for k in a:
+        np.testing.assert_allclose(a[k], b[k])
+    assert np.isnan(ef.morans_i_bands(np.ones((5, 5)), np.ones((5, 5), bool))['moran_60'])
+
+
+def test_window_change():
+    rows = []
+    for trt, (v_in, v_out) in {'CARM': (0.9, 0.8), 'TRM': (0.85, 0.84)}.items():
+        for dt, v in [('carm_in', v_in), ('carm_out', v_out), ('herd_off', 0.5)]:
+            rows.append({'Year': 2020, 'Block': 1, 'Treatment': trt, 'Pasture': trt[0], 'product': 'biomass',
+                         'date_type': dt, 'evenness_qc': v, 'carm_days_grazed': 20})
+    w = ef.window_change(pd.DataFrame(rows), ['evenness_qc']).set_index('Treatment')
+    np.testing.assert_allclose(w.loc['CARM', 'evenness_qc'], -0.1)
+    np.testing.assert_allclose(w.loc['TRM', 'evenness_qc'], -0.01)
+    assert (w['date_type'] == 'carm_window').all() and (w['carm_days_grazed'] == 20).all()
+
+
+def test_add_qc_neg_safe_columns():
+    df = pd.DataFrame([{'Year': 2020, 'Block': 1, 'Treatment': 'CARM', 'product': 'utilization',
+                        'date_type': 'carm_in', 'evenness': 0.5, 'sd': 9.0, 'gmd': 8.0, 'moran_60': 0.4,
+                        'frac_neg': 0.4, 'frac_valid': 1.0, 'carm_rested': False}])
+    q = ef.add_qc(df)
+    assert np.isnan(q.loc[0, 'evenness_qc'])
+    assert q.loc[0, 'gmd_qc'] == 8.0 and q.loc[0, 'moran_60_qc'] == 0.4
+    assert 'moran_60_qc_qc' not in ef.add_qc(q).columns
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in tests:

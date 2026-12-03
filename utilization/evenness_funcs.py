@@ -149,6 +149,81 @@ def carm_trm_event_dates(grazing, blocks, years, default_in=(5, 15), default_off
 
 
 # ---------------------------------------------------------------------------
+# spatial autocorrelation
+# ---------------------------------------------------------------------------
+def _band_offsets(d_lo, d_hi, res):
+    """
+    Pixel offsets (dy, dx) with d_lo < distance <= d_hi metres, one of each
+    +/- pair (half plane), so every pixel pair is counted once.
+    """
+    r = int(np.floor(d_hi / res))
+    out = []
+    for dy in range(0, r + 1):
+        for dx in range(-r, r + 1):
+            if dy == 0 and dx <= 0:
+                continue
+            d = res * np.hypot(dy, dx)
+            if d_lo < d <= d_hi:
+                out.append((dy, dx))
+    return out
+
+
+def morans_i_bands(img, mask, res=30.0, bands=(60, 120, 240, 480), min_pix=30):
+    """
+    Moran's I of one pasture's pixels for distance bands, with binary weights
+    (1 for pixel pairs whose centres are d_lo < d <= d_hi apart, else 0):
+
+        I = (n / W) * sum_ij w_ij z_i z_j / sum_i z_i^2,   z = x - mean(x)
+
+    over the n finite pixels in mask. Band edges are (0, bands[0]],
+    (bands[0], bands[1]], ...; with 30 m pixels the first band (60 m) holds
+    the 8 queen neighbours plus pixels 2 apart in a row or column. Near +1 =
+    values cluster in patches at that distance, ~0 (expected -1/(n-1)) =
+    no spatial pattern, negative = neighbours differ (checkerboard).
+    Unlike evenness it is unaffected by the mean and accepts negative values.
+
+    Adjacent 30 m pixels are correlated by construction (HLS resampling and
+    the biomass model), so I at 60 m is inflated for every pasture; compare
+    treatments at the longer bands too.
+
+    Returns {'moran_<d_hi>': I} (NaN with fewer than min_pix pixels, no
+    variance, or no pairs in a band).
+    """
+    img = np.asarray(img, dtype='float64')
+    ok = np.asarray(mask, dtype=bool) & np.isfinite(img)
+    keys = [f'moran_{int(b)}' for b in bands]
+    if ok.sum() < min_pix:
+        return dict.fromkeys(keys, np.nan)
+    iy, ix = np.where(ok)
+    sy, sx = slice(iy.min(), iy.max() + 1), slice(ix.min(), ix.max() + 1)
+    ok = ok[sy, sx]
+    z = np.where(ok, img[sy, sx] - img[sy, sx][ok].mean(), 0.0)
+    m2 = np.sum(z[ok] ** 2)
+    n = ok.sum()
+    ny, nx = z.shape
+    out = {}
+    edges = [0.0] + [float(b) for b in bands]
+    for key, d_lo, d_hi in zip(keys, edges[:-1], edges[1:]):
+        s, w = 0.0, 0
+        for dy, dx in _band_offsets(d_lo, d_hi, res):
+            if dy >= ny or abs(dx) >= nx:
+                continue
+            a = (slice(0, ny - dy), slice(max(0, -dx), nx - max(0, dx)))
+            b = (slice(dy, ny), slice(max(0, dx), nx - max(0, -dx)))
+            both = ok[a] & ok[b]
+            s += np.sum(z[a][both] * z[b][both])
+            w += int(both.sum())
+        out[key] = float(n / w * s / m2) if (w > 0 and m2 > 0) else np.nan
+    return out
+
+
+def neg_safe_cols(df):
+    """Measures that accept negative values: Gini mean difference, Moran's I."""
+    return [c for c in df.columns
+            if (c == 'gmd' or c.startswith('moran_')) and not c.endswith('_qc')]
+
+
+# ---------------------------------------------------------------------------
 # quality control for the comparisons
 # ---------------------------------------------------------------------------
 def add_qc(df, max_frac_neg=0.10, drop_util_herd_in=True, util_grazed_only_herd_off=True,
@@ -161,6 +236,9 @@ def add_qc(df, max_frac_neg=0.10, drop_util_herd_in=True, util_grazed_only_herd_
       spread_qc    sd (pixel SD, unclipped), NaN under the same rules except
                    the negative-pixel rule, which does not apply to it, and
                    where fewer than min_frac_valid of the pixels have data
+      gmd_qc, moran_<d>_qc
+                   the same for the Gini mean difference and Moran's I, when
+                   those columns are present (both accept negative values)
       qc_note      why a row was excluded ('' if kept)
 
     Rules (utilization only; biomass and production are never negative):
@@ -187,7 +265,10 @@ def add_qc(df, max_frac_neg=0.10, drop_util_herd_in=True, util_grazed_only_herd_
         reasons[util & (df['date_type'] == 'herd_in')] = 'utilization at herd entry'
     neg_only = reasons.str.contains('pixels negative')
     df['evenness_qc'] = df['evenness'].where(reasons == '')
-    df['spread_qc'] = df['sd'].where(((reasons == '') | neg_only) & (df['frac_valid'] >= min_frac_valid))
+    neg_safe_ok = ((reasons == '') | neg_only) & (df['frac_valid'] >= min_frac_valid)
+    df['spread_qc'] = df['sd'].where(neg_safe_ok)
+    for c in neg_safe_cols(df):
+        df[c + '_qc'] = df[c].where(neg_safe_ok)
     df['qc_note'] = reasons
     return df
 
@@ -195,6 +276,26 @@ def add_qc(df, max_frac_neg=0.10, drop_util_herd_in=True, util_grazed_only_herd_
 # ---------------------------------------------------------------------------
 # statistics
 # ---------------------------------------------------------------------------
+def window_change(df, cols, start='carm_in', end='carm_out'):
+    """
+    Change of each measure over the CARM grazing window (value at `end`
+    minus value at `start`) for every pasture, year and product. TRM
+    pastures use their block's CARM dates, so for a block the comparison
+
+        (CARM_end - CARM_start) - (TRM_end - TRM_start)
+
+    is the effect of the CARM grazing bout with TRM over the same days as the
+    control; each pasture's own built-in heterogeneity cancels. Rested CARM
+    blocks have no window. Returns rows with date_type 'carm_window'.
+    """
+    keys = ['Year', 'Block', 'Treatment', 'Pasture', 'product']
+    a = df[df['date_type'] == start].set_index(keys)[cols]
+    b = df[df['date_type'] == end].set_index(keys)[cols]
+    d = (b - a).dropna(how='all').reset_index()
+    extra = df[df['date_type'] == end][keys + ['carm_days_grazed']]
+    return d.merge(extra, on=keys, how='left').assign(date_type='carm_window')
+
+
 def _paired(carm, trm):
     """Paired t-test (with 95% CI of the mean difference) and Wilcoxon test."""
     from scipy import stats
