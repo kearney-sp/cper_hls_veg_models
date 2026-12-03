@@ -66,28 +66,72 @@ def test_event_dates():
             & (g['carm_out'] <= g['herd_off'])).all()
 
 
-def test_compare_treatments_recovers_effect():
-    rng = np.random.default_rng(1)
+def test_gini_mean_difference():
+    rng = np.random.default_rng(2)
+    x = rng.normal(10, 30, 40)  # includes negatives
+    brute = np.mean([abs(a - b) for a, b in combinations(x, 2)])
+    np.testing.assert_allclose(ef.gini_mean_difference(x), brute, rtol=1e-12)
+    np.testing.assert_allclose(ef.gini_mean_difference(x + 100), brute, rtol=1e-12)
+    assert ef.gini_mean_difference([3.0, 3.0, np.nan]) == 0.0
+    assert np.isnan(ef.gini_mean_difference([1.0]))
+
+
+def _synthetic_pairs(shift, sd_by_year=None, seed=1):
+    rng = np.random.default_rng(seed)
     rows = []
-    shift = {2015: 0.0, 2016: 0.08, 2017: -0.05}
     for yr, s in shift.items():
+        sd = (sd_by_year or {}).get(yr, 0.01)
         for blk in range(1, 11):
             block_year = rng.normal(0, 0.05)
+            noise = rng.normal(0, sd)
             for trt in ['CARM', 'TRM']:
                 rows.append({'Year': yr, 'Block': blk, 'Treatment': trt,
-                             'evenness': 0.8 + block_year + (s if trt == 'CARM' else 0)
-                             + rng.normal(0, 0.01)})
-    df = pd.DataFrame(rows)
+                             'evenness_qc': 0.8 + block_year + (s + noise if trt == 'CARM' else 0)})
+    return pd.DataFrame(rows)
+
+
+def test_compare_treatments_recovers_effect():
+    shift = {2015: 0.0, 2016: 0.08, 2017: -0.05}
+    df = _synthetic_pairs(shift)
     df = df.drop(df.index[(df['Year'] == 2017) & (df['Block'] == 3) & (df['Treatment'] == 'TRM')])
     out = ef.compare_treatments(df).set_index('Year')
     assert out.loc[2017, 'n_pairs'] == 9, 'incomplete pair dropped'
-    assert out['lmm_method'].notnull().all(), out['lmm_note'].iloc[0]
     for yr, s in shift.items():
-        np.testing.assert_allclose(out.loc[yr, 'lmm_est'], s, atol=0.015)
         np.testing.assert_allclose(out.loc[yr, 'mean_diff'], s, atol=0.015)
-    assert out.loc[2015, 'lmm_p'] > 0.01 and out.loc[2016, 'lmm_p'] < 1e-4
-    assert out.loc[2016, 't_p'] < 1e-4 and out.loc[2017, 't_p'] < 1e-4
-    np.testing.assert_allclose(out.loc['all', 'lmm_est'], np.mean(list(shift.values())), atol=0.01)
+        assert out.loc[yr, 'ci_lo'] < out.loc[yr, 'mean_diff'] < out.loc[yr, 'ci_hi']
+    assert out.loc[2015, 't_p'] > 0.01 and out.loc[2016, 't_p'] < 1e-4 and out.loc[2017, 't_p'] < 1e-4
+    assert out['t_p_bh'].notnull().sum() == 3 and np.isnan(out.loc['all', 't_p_bh'])
+    # 'all' row: blocks are the replicates
+    assert out.loc['all', 'n_blocks'] == 10 and out.loc['all', 'n_pairs'] == 29
+    np.testing.assert_allclose(out.loc['all', 'mean_diff'], np.mean(list(shift.values())), atol=0.01)
+
+
+def test_compare_treatments_uses_each_years_own_variance():
+    # one noisy year must not borrow the precision of the quiet years
+    shift = {2015: 0.0, 2016: 0.0, 2017: 0.0, 2018: -0.09}
+    df = _synthetic_pairs(shift, sd_by_year={2018: 0.16}, seed=3)
+    out = ef.compare_treatments(df).set_index('Year')
+    se = out.loc[2018, 'sd_diff'] / np.sqrt(10)
+    np.testing.assert_allclose(out.loc[2018, 'ci_hi'] - out.loc[2018, 'mean_diff'],
+                               2.262157 * se, rtol=1e-5)
+
+
+def test_add_qc():
+    base = {'Year': 2020, 'Block': 1, 'Treatment': 'CARM', 'evenness': 0.8, 'sd': 10.0, 'frac_valid': 1.0}
+    rows = [
+        dict(base, product='biomass', date_type='herd_in', frac_neg=0.0, carm_rested=False),
+        dict(base, product='utilization', date_type='herd_in', frac_neg=0.0, carm_rested=False),
+        dict(base, product='utilization', date_type='carm_in', frac_neg=0.3, carm_rested=False),
+        dict(base, product='utilization', date_type='carm_out', frac_neg=0.05, carm_rested=False),
+        dict(base, product='utilization', date_type='herd_off', frac_neg=0.0, carm_rested=True),
+        dict(base, product='biomass', date_type='herd_off', frac_neg=0.0, carm_rested=True),
+    ]
+    q = ef.add_qc(pd.DataFrame(rows), max_frac_neg=0.10)
+    np.testing.assert_array_equal(q['evenness_qc'].notnull(), [True, False, False, True, False, True])
+    # spread (SD) handles negatives, so only the negative-pixel rule is waived for it
+    np.testing.assert_array_equal(q['spread_qc'].notnull(), [True, False, True, True, False, True])
+    assert q.loc[1, 'qc_note'] == 'utilization at herd entry'
+    assert q.loc[4, 'qc_note'] == 'CARM pasture rested'
 
 
 if __name__ == '__main__':

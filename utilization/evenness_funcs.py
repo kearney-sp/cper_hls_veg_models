@@ -12,7 +12,6 @@ TRM pastures are season-long, so each TRM pasture takes the carm_in /
 carm_out dates of the CARM pasture in its block.
 """
 import os
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -56,6 +55,24 @@ def camargo_evenness(x, clip_negative=True):
     k = np.arange(1, s + 1, dtype='float64')
     pair_sum = np.sum((2.0 * k - s - 1.0) * xs) / tot
     return float(1.0 - pair_sum / s)
+
+
+def gini_mean_difference(x):
+    """
+    Mean absolute difference between all pairs of finite values,
+    sum_{i<j} |x_i - x_j| / (S (S - 1) / 2), in the units of x.
+
+    The same pairwise comparison as Camargo's index, but not divided by the
+    total, so it accepts negative values and does not change when a constant
+    is added. Larger = less even. For utilization it is in percentage points.
+    """
+    x = np.asarray(x, dtype='float64').ravel()
+    x = np.sort(x[np.isfinite(x)])
+    s = x.size
+    if s < 2:
+        return np.nan
+    k = np.arange(1, s + 1, dtype='float64')
+    return float(2.0 * np.sum((2.0 * k - s - 1.0) * x) / (s * (s - 1)))
 
 
 # ---------------------------------------------------------------------------
@@ -132,125 +149,118 @@ def carm_trm_event_dates(grazing, blocks, years, default_in=(5, 15), default_off
 
 
 # ---------------------------------------------------------------------------
+# quality control for the comparisons
+# ---------------------------------------------------------------------------
+def add_qc(df, max_frac_neg=0.10, drop_util_herd_in=True, util_grazed_only_herd_off=True,
+           min_frac_valid=0.5):
+    """
+    Add comparison columns to the evenness table (one row per year, block,
+    treatment, product, date):
+
+      evenness_qc  evenness, NaN where it should not be compared
+      spread_qc    sd (pixel SD, unclipped), NaN under the same rules except
+                   the negative-pixel rule, which does not apply to it, and
+                   where fewer than min_frac_valid of the pixels have data
+      qc_note      why a row was excluded ('' if kept)
+
+    Rules (utilization only; biomass and production are never negative):
+      * drop_util_herd_in: utilization at herd entry is ~0 or negative for
+        most pixels (RAP/HLS mismatch early in the season), so it says
+        nothing about grazing pattern
+      * max_frac_neg: evenness counts negative pixels as 0, so above this
+        share of negative pixels it mainly measures that share
+      * util_grazed_only_herd_off: at herds-off, drop blocks whose CARM
+        pasture was rested that year, so that low utilization in an
+        ungrazed pasture is not read as uneven grazing
+
+    A pair drops out of a comparison when either of its pastures is excluded.
+    """
+    df = df.copy()
+    util = df['product'] == 'utilization'
+    reasons = pd.Series('', index=df.index)
+    if util_grazed_only_herd_off:
+        m = util & (df['date_type'] == 'herd_off') & df['carm_rested'].astype(bool)
+        reasons[m] = 'CARM pasture rested'
+    m = util & (df['frac_neg'] > max_frac_neg)
+    reasons[m & (reasons == '')] = f'> {max_frac_neg:.0%} pixels negative'
+    if drop_util_herd_in:
+        reasons[util & (df['date_type'] == 'herd_in')] = 'utilization at herd entry'
+    neg_only = reasons.str.contains('pixels negative')
+    df['evenness_qc'] = df['evenness'].where(reasons == '')
+    df['spread_qc'] = df['sd'].where(((reasons == '') | neg_only) & (df['frac_valid'] >= min_frac_valid))
+    df['qc_note'] = reasons
+    return df
+
+
+# ---------------------------------------------------------------------------
 # statistics
 # ---------------------------------------------------------------------------
-def _fit_lmm(d):
-    """
-    evenness ~ Treatment * Year, random intercepts for Block, Block x Year
-    (the within-year pairing) and Pasture (the same pasture across years).
-    Tries several optimizers; returns (result, method, note) or
-    (None, None, error).
-    """
-    import statsmodels.formula.api as smf
-    from statsmodels.tools.sm_exceptions import ConvergenceWarning
-
-    # 'trt', not 'Treatment': that name would shadow patsy's Treatment() contrast
-    formula = "y ~ C(trt, levels=['TRM', 'CARM']) * C(Year)"
-    vc = {'block_year': '0 + C(Year)', 'pasture': '0 + C(trt)'}
-    err = ''
-    for method in ['lbfgs', 'powell', 'nm']:
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter('always')
-            try:
-                m = smf.mixedlm(formula, d, groups='Block', re_formula='1', vc_formula=vc)
-                r = m.fit(reml=True, method=method)
-            except (np.linalg.LinAlgError, ValueError) as e:
-                err = f'{method}: {e}'
-                continue
-        conv = [str(x.message) for x in w if issubclass(x.category, ConvergenceWarning)]
-        if r.converged and np.all(np.isfinite(r.bse_fe)):
-            return r, method, '; '.join(sorted(set(conv)))[:200]
-        err = f'{method}: not converged'
-    return None, None, err
-
-
-def _year_contrasts(res, years):
-    """
-    CARM - TRM contrast vectors (on the fixed effects) for each year, and
-    their average across years.
-    """
-    from patsy import build_design_matrices
-
-    di = res.model.data.design_info
-    L = {}
-    for yr in years:
-        nd = pd.DataFrame({'trt': ['CARM', 'TRM'], 'Year': [yr, yr], 'y': [0.0, 0.0]})
-        X = np.asarray(build_design_matrices([di], nd)[0])
-        L[yr] = X[0] - X[1]
-    L['all'] = np.mean([L[yr] for yr in years], axis=0)
-    return L
-
-
-def compare_treatments(df, value='evenness'):
-    """
-    Paired CARM vs TRM comparison, year by year, for one product and date
-    type. df has Year, Block, Treatment ('CARM'|'TRM'), value. Only blocks
-    with both treatments measured in a year (complete pairs) are used.
-
-    For each year (and 'all' years pooled):
-      * linear mixed model (_fit_lmm): the CARM - TRM contrast for that year
-        with a Wald z test (lmm_*). The model pools residual variance across
-        years and accounts for the block pairing and repeated pastures.
-      * paired t-test and Wilcoxon signed-rank test on the block differences
-        of that year alone (t_*, wilcoxon_p). With one value per treatment
-        per block, the paired t-test is the exact small-sample equivalent of
-        a per-year mixed model with a random block intercept.
-    p-values are also adjusted across years (Benjamini-Hochberg, *_p_bh).
-    """
+def _paired(carm, trm):
+    """Paired t-test (with 95% CI of the mean difference) and Wilcoxon test."""
     from scipy import stats
-    from statsmodels.stats.multitest import multipletests
 
+    diff = np.asarray(carm) - np.asarray(trm)
+    n = len(diff)
+    r = {'n_pairs': n, 'mean_CARM': np.mean(carm), 'mean_TRM': np.mean(trm),
+         'mean_diff': diff.mean() if n else np.nan,
+         'sd_diff': diff.std(ddof=1) if n > 1 else np.nan,
+         'ci_lo': np.nan, 'ci_hi': np.nan, 't_stat': np.nan, 't_p': np.nan, 'wilcoxon_p': np.nan}
+    if n >= 2 and diff.std(ddof=1) > 0:
+        se = diff.std(ddof=1) / np.sqrt(n)
+        h = stats.t.ppf(0.975, n - 1) * se
+        r.update(ci_lo=diff.mean() - h, ci_hi=diff.mean() + h, t_stat=diff.mean() / se,
+                 t_p=2 * stats.t.sf(abs(diff.mean() / se), n - 1))
+        if (diff != 0).any():
+            r['wilcoxon_p'] = stats.wilcoxon(diff).pvalue
+    return r
+
+
+def compare_treatments(df, value='evenness_qc'):
+    """
+    Paired CARM vs TRM comparison for one product and date. df has Year,
+    Block, Treatment ('CARM'|'TRM') and `value`; only blocks with both
+    treatments measured in a year (complete pairs) are used.
+
+    * each year: paired t-test (with 95% CI) and Wilcoxon signed-rank test
+      on that year's block differences (CARM - TRM). With one value per
+      treatment per block this is the exact equivalent of a per-year mixed
+      model with a random block intercept, and it uses only that year's
+      variability, which differs a lot between years.
+    * 'all': each block's mean difference over the years it was compared,
+      tested across blocks (n = blocks). This respects the pairing and the
+      repeated measures without assuming equal variance between years.
+
+    t_p_bh / wilcoxon_p_bh are Benjamini-Hochberg adjusted across the years
+    of this product and date; use adjust_family for the whole table.
+    """
     d = df[['Year', 'Block', 'Treatment', value]].dropna()
     w = d.pivot_table(index=['Year', 'Block'], columns='Treatment', values=value)
     if not {'CARM', 'TRM'} <= set(w.columns):
         return pd.DataFrame()
     w = w.dropna(subset=['CARM', 'TRM'])
-    rows = []
-    for yr, g in w.groupby(level='Year'):
-        diff = g['CARM'] - g['TRM']
-        r = {'Year': yr, 'n_pairs': len(diff), 'mean_CARM': g['CARM'].mean(),
-             'mean_TRM': g['TRM'].mean(), 'mean_diff': diff.mean(),
-             'sd_diff': diff.std(ddof=1) if len(diff) > 1 else np.nan,
-             't_stat': np.nan, 't_p': np.nan, 'wilcoxon_p': np.nan}
-        if len(diff) >= 2 and diff.std(ddof=1) > 0:
-            r['t_stat'], r['t_p'] = stats.ttest_rel(g['CARM'], g['TRM'])
-            if (diff != 0).any():
-                r['wilcoxon_p'] = stats.wilcoxon(g['CARM'], g['TRM']).pvalue
-        rows.append(r)
-    out = pd.DataFrame(rows)
-    if out.empty:
-        return out
-    diff_all = w['CARM'] - w['TRM']
-    out = pd.concat([out, pd.DataFrame([{
-        'Year': 'all', 'n_pairs': len(diff_all), 'mean_CARM': w['CARM'].mean(),
-        'mean_TRM': w['TRM'].mean(), 'mean_diff': diff_all.mean(),
-        'sd_diff': diff_all.std(ddof=1)}])], ignore_index=True)
+    if w.empty:
+        return pd.DataFrame()
+    rows = [{'Year': yr, **_paired(g['CARM'].values, g['TRM'].values)}
+            for yr, g in w.groupby(level='Year')]
+    bm = w.groupby(level='Block')[['CARM', 'TRM']].mean()
+    r_all = _paired(bm['CARM'].values, bm['TRM'].values)
+    r_all.update(Year='all', n_blocks=r_all.pop('n_pairs'), n_pairs=len(w))
+    out = pd.DataFrame(rows + [r_all])
+    out['n_blocks'] = out['n_blocks'].fillna(out['n_pairs']).astype(int)
+    return adjust_family(out, ['t_p', 'wilcoxon_p'])
 
-    # mixed model on the complete pairs, all years together
-    dd = d.merge(w.reset_index()[['Year', 'Block']], on=['Year', 'Block'])
-    dd = dd.rename(columns={value: 'y', 'Treatment': 'trt'}).assign(Year=lambda x: x['Year'].astype(str))
-    years = sorted(dd['Year'].unique())
-    res, method, note = (None, None, 'fewer than 2 years') if len(years) < 2 else _fit_lmm(dd)
-    out['lmm_method'], out['lmm_note'] = method, note
-    for c in ['lmm_est', 'lmm_se', 'lmm_z', 'lmm_p']:
-        out[c] = np.nan
-    if res is not None:
-        k = len(res.fe_params)
-        cov = np.asarray(res.cov_params())[:k, :k]
-        for key, L in _year_contrasts(res, years).items():
-            est = float(L @ res.fe_params.values)
-            se = float(np.sqrt(L @ cov @ L))
-            z = est / se
-            i = out.index[out['Year'].astype(str) == str(key)]
-            out.loc[i, ['lmm_est', 'lmm_se', 'lmm_z', 'lmm_p']] = \
-                [est, se, z, 2 * stats.norm.sf(abs(z))]
 
-    yr_rows = out['Year'] != 'all'
-    for c in ['lmm_p', 't_p']:
-        out[c + '_bh'] = np.nan
+def adjust_family(stats_df, cols=('t_p', 'wilcoxon_p'), suffix='_bh'):
+    """Benjamini-Hochberg adjustment over the per-year rows (Year != 'all')."""
+    from statsmodels.stats.multitest import multipletests
+
+    out = stats_df.copy()
+    yr_rows = out['Year'].astype(str) != 'all'
+    for c in cols:
+        out[c + suffix] = np.nan
         ok = yr_rows & out[c].notnull()
         if ok.any():
-            out.loc[ok, c + '_bh'] = multipletests(out.loc[ok, c], method='fdr_bh')[1]
+            out.loc[ok, c + suffix] = multipletests(out.loc[ok, c], method='fdr_bh')[1]
     return out
 
 
@@ -311,7 +321,8 @@ def plot_pair_maps(event, crops, evenness, products=PRODUCT_LABELS, cmaps=MAP_CM
     event : one row of carm_trm_event_dates
     crops : {'CARM': crop, 'TRM': crop} from crop_pasture, keyed inside by
             (product, date_type)
-    evenness : {(treatment, product, date_type): Camargo evenness}
+    evenness : {(treatment, product, date_type): Camargo evenness}; NaN
+               (e.g. excluded by add_qc) is shown as n/a
 
     Colour scales are shared along each row (0 to the pct_max percentile
     over both pastures and all four dates). Negative utilization is drawn
@@ -365,7 +376,8 @@ def plot_pair_maps(event, crops, evenness, products=PRODUCT_LABELS, cmaps=MAP_CM
             ax.set_aspect('equal')
             e_c = evenness.get(('CARM', prod, dt), np.nan)
             e_t = evenness.get(('TRM', prod, dt), np.nan)
-            ax.text(0.5, -0.01, f"Camargo E′   CARM {e_c:.3f}   TRM {e_t:.3f}", ha='center', va='top',
+            fmt = lambda v: 'n/a' if pd.isnull(v) else f'{v:.3f}'
+            ax.text(0.5, -0.01, f"Camargo E′   CARM {fmt(e_c)}   TRM {fmt(e_t)}", ha='center', va='top',
                     transform=ax.transAxes, fontsize=9.5, color='0.15')
         if im is not None:
             cb = fig.colorbar(im, ax=axs[i, :], shrink=0.85, pad=0.01,
