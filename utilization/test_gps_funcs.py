@@ -55,6 +55,12 @@ def test_windows_missing_rule_and_dates():
     wk = w.loc['week'].set_index('span')
     assert len(wk) == len(weeks)
     assert wk.loc['19', 'start'] == pd.Timestamp('2016-05-12')   # herd-in Friday 13th, minus 1 day
+    # cumulative windows: herd-in to end of each deployment, all weeks up to then
+    assert w.loc['cum_D1', 'weeks'] == (19, 20, 21, 23, 24) and w.loc['cum_D1', 'keep']
+    assert w.loc['cum_D1', 'start'] == pd.Timestamp('2016-05-12') and w.loc['cum_D1', 'end'] == pd.Timestamp('2016-06-26')
+    assert not w.loc['cum_D2', 'keep'] and w.loc['cum_D2', 'n_missing'] == 5   # D2 dropped
+    assert not w.loc['cum_D3', 'keep']                                          # an earlier deployment dropped
+    assert w.loc['cum_D3', 'weeks'] == w.loc['season', 'weeks'] and w.loc['cum_D3', 'end'] == w.loc['season', 'end']
     # changeover week 26 counts toward no deployment
     w2 = gf.build_windows(_gps([20, 21, 22, 23, 24, 25, 26]), _records(), spans).set_index('window')
     assert w2.loc['D1', 'n_missing'] == 0 and w2.loc['D2', 'n_missing'] == 8
@@ -64,7 +70,7 @@ def test_windows_season_kept_when_all_deployments_kept():
     spans = {2016: {'D1': (20, 25), 'D2': (27, 34), 'D3': (36, 39)}}
     weeks = [20, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32, 33, 36, 38, 39]
     w = gf.build_windows(_gps(weeks), _records(), spans).set_index('window')
-    assert w.loc[['D1', 'D2', 'D3', 'season'], 'keep'].all()
+    assert w.loc[['D1', 'D2', 'D3', 'season', 'cum_D1', 'cum_D2', 'cum_D3'], 'keep'].all()
 
 
 def test_window_grazing_mean_over_weeks():
@@ -139,6 +145,7 @@ def test_real_gps_file():
     dep = w[w['window'].isin(['D1', 'D2', 'D3'])]
     assert len(dep) == 90 and dep['keep'].sum() == 80
     assert w[w['window'] == 'season']['keep'].sum() == 21
+    assert w[w['window'].isin(gf.CUM_WINDOWS)].groupby('window', observed=True)['keep'].sum().tolist() == [28, 21, 21]
     for yr in (2016, 2017, 2018):
         gf.gps_template(gps[gps['Year'] == yr])   # regular grid
 

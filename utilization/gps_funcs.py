@@ -15,10 +15,17 @@ Comparison windows, per pasture and year:
              `max_missing` weeks missing is dropped.
   * season   herd-in to herd-out, every week with data. Kept only when every
              deployment of that pasture-year is kept.
+  * cum_D1-cum_D3
+             herd-in to the end of each deployment, every week with data up to
+             then (including week 19 and changeover weeks). Kept only when that
+             deployment and every earlier one are kept. cum_D3 ends at herd-out,
+             so it covers the same weeks and days as season.
 
 Grazing intensity over a window is the mean weekly grazing time per cell over
-the weeks with data (s/week). Utilization over a window is the change in
-removal (kg/ha) from the day before the window starts to its last day.
+the weeks with data (s/week); within a pasture-window this ranks cells the same
+as cumulative grazing time. For the change windows (CHANGE_WINDOWS) utilization
+is the change from the day before the window starts to its last day; for the
+cumulative windows (CUM_WINDOWS) it is the level at the window's last day.
 """
 import warnings
 
@@ -41,7 +48,9 @@ DEPLOY_SPANS = {
     2017: {'D1': (20, 25), 'D2': (27, 34), 'D3': (36, 39)},
     2018: {'D1': (20, 25), 'D2': (27, 33), 'D3': (35, 39)},
 }
-WINDOW_ORDER = ['week', 'D1', 'D2', 'D3', 'season']
+CHANGE_WINDOWS = ['week', 'D1', 'D2', 'D3', 'season']
+CUM_WINDOWS = ['cum_D1', 'cum_D2', 'cum_D3']
+WINDOW_ORDER = CHANGE_WINDOWS + CUM_WINDOWS
 
 
 # ---------------------------------------------------------------------------
@@ -99,12 +108,13 @@ def build_windows(gps, records, spans=DEPLOY_SPANS, max_missing=2):
             s, e = clip(w, w)
             rows.append(dict(Year=yr, Pasture=past, window='week', weeks=(w,), n_weeks=1,
                              span=f'{w}', n_missing=0, keep=True, drop_reason='', start=s, end=e))
-        dep_keep = []
+        dep_keep, dep_miss = [], []
         for dep, (a, b) in spans[yr].items():
             in_span = tuple(w for w in weeks if a <= w <= b)
             n_miss = (b - a + 1) - len(in_span)
             keep = n_miss <= max_missing and len(in_span) > 0
             dep_keep.append(keep)
+            dep_miss.append(n_miss)
             s, e = clip(a, b)
             rows.append(dict(Year=yr, Pasture=past, window=dep, weeks=in_span, n_weeks=len(in_span),
                              span=f'{a}-{b}', n_missing=n_miss, keep=keep,
@@ -116,6 +126,15 @@ def build_windows(gps, records, spans=DEPLOY_SPANS, max_missing=2):
                          n_missing=len(set(all_span) - set(weeks)), keep=n_dep_drop == 0,
                          drop_reason='' if n_dep_drop == 0 else f'{n_dep_drop} deployment(s) dropped',
                          start=date_in - pd.Timedelta(days=1), end=date_out))
+        for k, (dep, (a, b)) in enumerate(spans[yr].items()):
+            cum_weeks = tuple(w for w in weeks if w <= b)
+            n_drop = int(np.sum(~np.array(dep_keep[:k + 1])))
+            _, e = clip(a, b)
+            rows.append(dict(Year=yr, Pasture=past, window=f'cum_{dep}', weeks=cum_weeks, n_weeks=len(cum_weeks),
+                             span=f'{date_in:%m-%d}..wk{b}', n_missing=int(sum(dep_miss[:k + 1])),
+                             keep=n_drop == 0 and len(cum_weeks) > 0,
+                             drop_reason='' if n_drop == 0 else f'{n_drop} deployment(s) up to {dep} dropped',
+                             start=date_in - pd.Timedelta(days=1), end=e))
     out = pd.DataFrame(rows)
     out['window'] = pd.Categorical(out['window'], WINDOW_ORDER, ordered=True)
     return out.sort_values(['Year', 'Pasture', 'window', 'span']).reset_index(drop=True)
