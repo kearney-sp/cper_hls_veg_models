@@ -34,6 +34,7 @@ Other details:
 | `04_pasture_summaries.ipynb` | `hls_nrt_env` | `outputs/cper_pasture_utilization_2015_2025.csv` |
 | `05_validation.ipynb` | `hls_nrt_env` | figures and tables (reference loss, scale check, timing, stocking, LTGI ranking) |
 | `06_carm_trm_evenness.ipynb` | `hls_nrt_env` | `outputs/cper_carm_trm_evenness_2015_2023.csv`, `..._stats_2015_2023.csv`, `outputs/figs/carm_trm_evenness/` (Camargo evenness of biomass, production and utilization, CARM vs TRM) |
+| `07_gps_grazing_vs_util.ipynb` | `hls_nrt_env` | `outputs/cper_gps_grazing_vs_util_2016_2018.csv`, `..._stats_2016_2018.csv`, `outputs/figs/gps_grazing_vs_util/` (GPS-collar grazing time vs Δremoval in TRM pastures 2016–2018, by week, collar deployment and season) |
 
 Paths:
 
@@ -46,7 +47,9 @@ Shared code:
 - `util_funcs.py`: SOS, base biomass, RAP smoothing, utilization, pasture and exclosure masks, grazing records.
 - `rap_funcs.py`: Earth Engine download, NPP→biomass conversion, and the RAP API client.
 - `evenness_funcs.py`: CARM/TRM blocks and comparison dates, Camargo evenness, paired CARM vs TRM tests, block maps.
-- `test_util_funcs.py`, `test_evenness_funcs.py`: run `python test_util_funcs.py` (and `test_evenness_funcs.py`) from this folder.
+- `gps_funcs.py`: GPS grazing windows (deployment spans, missing-week rule), GPS UTM grid, block means, within-pasture correlations and their summary across pasture-years.
+- `prep_gps_grazing.py`: run locally (the source CSVs are on the E: backup drive). Averages weekly grazing time across collared animals and writes `data/ground/grazing/gps_grazing_time_weekly_2016_2018.csv.gz`, which notebook 07 reads.
+- `test_util_funcs.py`, `test_evenness_funcs.py`, `test_gps_funcs.py`: run `python test_util_funcs.py` (and the others) from this folder.
 
 ## Known caveats and things to verify on the first run
 
