@@ -25,7 +25,8 @@ Grazing intensity over a window is the mean weekly grazing time per cell over
 the weeks with data (s/week); within a pasture-window this ranks cells the same
 as cumulative grazing time. For the change windows (CHANGE_WINDOWS) utilization
 is the change from the day before the window starts to its last day; for the
-cumulative windows (CUM_WINDOWS) it is the level at the window's last day.
+cumulative windows (CUM_WINDOWS) it is the level at the window's last day
+(util_total, removal since SOS) and removal since the day before herd-in.
 """
 import warnings
 
