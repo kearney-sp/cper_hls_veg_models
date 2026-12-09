@@ -27,6 +27,8 @@ as cumulative grazing time. For the change windows (CHANGE_WINDOWS) utilization
 is the change from the day before the window starts to its last day; for the
 cumulative windows (CUM_WINDOWS) it is the level at the window's last day
 (util_total, removal since SOS) and removal since the day before herd-in.
+Both kinds also get the standing-biomass metrics (BM_METRICS), which use HLS
+biomass without RAP production.
 """
 import warnings
 
@@ -52,6 +54,10 @@ DEPLOY_SPANS = {
 CHANGE_WINDOWS = ['week', 'D1', 'D2', 'D3', 'season']
 CUM_WINDOWS = ['cum_D1', 'cum_D2', 'cum_D3']
 WINDOW_ORDER = CHANGE_WINDOWS + CUM_WINDOWS
+# Standing biomass at the window end (sign flipped) and biomass lost over the
+# window. Both are signed so that a positive correlation means more grazing
+# where less biomass is left, as for removal and utilization.
+BM_METRICS = ['bm_end_neg', 'bm_loss']
 
 
 # ---------------------------------------------------------------------------
@@ -267,4 +273,38 @@ def summarize_rho(res, value='rho_30m', by=('window',)):
             row.update(ci_lo=np.tanh(z.mean() - half), ci_hi=np.tanh(z.mean() + half),
                        t_p=ttest_1samp(z, 0).pvalue, wilcoxon_p=wilcoxon(v).pvalue)
         rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def compare_rho(res, ref, others, value='rho_30m', windows=None):
+    """
+    Paired comparison of two metrics' correlations with grazing: for each
+    window and each metric in `others`, Fisher z of `ref` minus Fisher z of the
+    other metric, across the pasture-years that have both.
+
+    `diff` is the mean z difference with its 95% CI (positive: `ref` agrees
+    better with grazing); t_p and wilcoxon_p are paired tests against 0.
+    """
+    from scipy.stats import t as tdist, ttest_1samp, wilcoxon
+
+    windows = [w for w in WINDOW_ORDER if w != 'week'] if windows is None else windows
+    rows = []
+    for win in windows:
+        wide = (res[res['window'] == win]
+                .pivot(index=['Year', 'Pasture'], columns='metric', values=value))
+        for m in others:
+            if ref not in wide or m not in wide:
+                continue
+            z = np.arctanh(wide[[ref, m]].dropna().clip(-0.999999, 0.999999))
+            d = (z[ref] - z[m]).values
+            n = len(d)
+            row = dict(value=value, window=win, ref=ref, other=m, n=n,
+                       mean_ref=np.tanh(z[ref].mean()), mean_other=np.tanh(z[m].mean()),
+                       diff=d.mean() if n else np.nan,
+                       frac_ref_higher=np.mean(d > 0) if n else np.nan)
+            if n > 2 and np.ptp(d) > 0:
+                half = tdist.ppf(0.975, n - 1) * d.std(ddof=1) / np.sqrt(n)
+                row.update(ci_lo=d.mean() - half, ci_hi=d.mean() + half,
+                           t_p=ttest_1samp(d, 0).pvalue, wilcoxon_p=wilcoxon(d).pvalue)
+            rows.append(row)
     return pd.DataFrame(rows)

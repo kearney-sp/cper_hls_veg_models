@@ -133,6 +133,17 @@ def test_summarize_rho():
     assert r['ci_lo'] <= r['mean'] <= r['ci_hi'] and r['median'] == 0.95
 
 
+def test_compare_rho():
+    a = np.array([.3, .4, .2, .5, .35, .25])
+    past = list('ABCDEF')
+    res = pd.concat([pd.DataFrame({'Year': 2016, 'Pasture': past, 'window': 'D1', 'metric': 'm1', 'rho_30m': a}),
+                     pd.DataFrame({'Year': 2016, 'Pasture': past[::-1], 'window': 'D1', 'metric': 'm2',
+                                   'rho_30m': a[::-1] - [.1, .12, .08, .11, .09, np.nan]})])
+    r = gf.compare_rho(res, 'm1', ['m2', 'absent'])
+    assert len(r) == 1 and r.loc[0, 'n'] == 5          # paired by pasture, not row order; NaN pair dropped
+    assert r.loc[0, 'frac_ref_higher'] == 1 and 0.05 < r.loc[0, 'ci_lo'] < r.loc[0, 'diff'] < r.loc[0, 'ci_hi'] < 0.2
+
+
 def test_real_gps_file():
     f = os.path.join(REPO, gf.GPS_FILE)
     if not os.path.exists(f):
