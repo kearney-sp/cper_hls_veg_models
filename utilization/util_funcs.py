@@ -60,6 +60,29 @@ def util_zarr_path(yr, root=UTIL_ROOT):
     return os.path.join(root, 'daily', f'cper_util_{yr}.zarr')
 
 
+# RAP-style production from our own NDVI (notebooks 08-09, production/lue_npp.py)
+def lue_inputs_path(yr, root=UTIL_ROOT):
+    """RAP cover (pft, y, x) and RAP MAT (y, x) on the HLS grid."""
+    return os.path.join(root, 'lue_inputs', f'cper_lue_inputs_{yr}.nc')
+
+
+def lue_elev_path(root=UTIL_ROOT):
+    return os.path.join(root, 'lue_inputs', 'cper_elevation.nc')
+
+
+def umt_gpp16_path(yr, root=UTIL_ROOT):
+    return os.path.join(root, 'lue_inputs', f'cper_umt_gpp16_{yr}.nc')
+
+
+def gridmet_path(y0, y1, root=UTIL_ROOT):
+    return os.path.join(root, 'lue_inputs', f'cper_gridmet_{y0}_{y1}.nc')
+
+
+def lue16_path(yr, root=UTIL_ROOT):
+    """Same layout as rap16_path (period, y, x; afg, pfg, her in kg/ha per period)."""
+    return os.path.join(root, 'lue16', f'cper_lue_prod16_{yr}.nc')
+
+
 def read_netcdf(path, **kwargs):
     """Load a netCDF fully into memory and close the file, so no open handle
     (and HDF5 lock) is left behind to block a later rewrite."""

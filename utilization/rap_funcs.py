@@ -16,10 +16,18 @@ published GEE conversion (Robinson et al. 2019; Jones et al. 2021):
               / 0.47          # carbon -> biomass
     fANPP = 0.0129 * MAT + 0.171, MAT = mean annual temperature (deg C)
 
-VERIFY these constants and the MAT asset against RAP's current conversion
-script (https://code.earthengine.google.com/91c11938c061abbe99d26c0cd3fa9980).
-The notebook cross-checks the converted grid against RAP's production16dayV3
-API (already lbs/acre), and can fall back to an API-derived per-year factor.
+Verified: notebook 01 checks the converted grid against RAP's
+production16dayV3 API (already lbs/acre); 2020-2021 annual totals for four
+pastures agree within 0.1%. (Jones et al. 2021 prints 47.5% carbon and
+fANPP = 0.129*MAT + 0.171; the operational values are 0.47 and 0.0129.)
+
+RAP's gridmet-MAT asset is NOT the same-year gridMET mean of (Tmin+Tmax)/2:
+at CPER it runs 1.5-1.8 C warmer (2019-2021), and also differs from daytime
+temperature, 0-floored means and climate normals. Use download_rap_mat_year
+when RAP-faithful MAT is needed.
+
+Also downloads RAP v3 fractional cover (download_rap_cover_year) for the
+RAP-style production model in production/lue_npp.py.
 """
 import os
 import sys
@@ -33,6 +41,8 @@ import xarray as xr
 RAP_NPP16 = 'projects/rap-data-365417/assets/npp-partitioned-16day-v3'
 RAP_NPP16_PROV = 'projects/rap-data-365417/assets/npp-partitioned-16day-v3-provisional'
 RAP_MAT = 'projects/rap-data-365417/assets/gridmet-MAT'
+RAP_COVER = 'projects/rap-data-365417/assets/vegetation-cover-v3'
+COVER_BANDS = ['AFG', 'PFG', 'SHR', 'TRE', 'BGR', 'LTR']  # order matches lue_npp.COVER_PFTS
 NPP_BANDS = ['afgNPP', 'pfgNPP']
 RAP_API_16DAY = 'https://us-central1-rap-data-365417.cloudfunctions.net/production16dayV3'
 
@@ -41,11 +51,25 @@ LBS_AC_TO_KG_HA = 1.12085  # same as util_funcs; duplicated so this module needs
 
 
 def _woody_helpers():
-    """Import EE helpers from py_hls_nrt/hls_woody_mask.py."""
+    """
+    Import EE helpers from py_hls_nrt/hls_woody_mask.py. Where py_hls_nrt is
+    not available (e.g. a laptop with personal EE credentials), fall back to
+    ee.Initialize() and a single download tile, which is fine for an AOI the
+    size of CPER.
+    """
     py_hls_nrt = os.environ.get('PY_HLS_NRT', '/project/cper_neon_aop/py_hls_nrt')
     if py_hls_nrt not in sys.path:
         sys.path.insert(0, py_hls_nrt)
-    from hls_woody_mask import _init_ee, _tile_bounds  # noqa: E402
+    try:
+        from hls_woody_mask import _init_ee, _tile_bounds  # noqa: E402
+    except ImportError:
+        import ee
+
+        def _init_ee(ee_key_path=None):
+            ee.Initialize()
+
+        def _tile_bounds(bounds, scale=30, n_bands=1):
+            return [bounds], None, None
     return _init_ee, _tile_bounds
 
 
@@ -115,11 +139,8 @@ def download_rap16_year(year, target, asset=RAP_NPP16, ee_key_path=None, buffer_
     attrs recording the asset used.
     """
     import ee
-    import rioxarray as riox
-    from rasterio.enums import Resampling
-    from rioxarray.merge import merge_arrays
 
-    _init_ee, _tile_bounds = _woody_helpers()
+    _init_ee, _ = _woody_helpers()
     _init_ee(ee_key_path)
 
     periods = period_table(year, asset)
@@ -135,29 +156,7 @@ def download_rap16_year(year, target, asset=RAP_NPP16, ee_key_path=None, buffer_
     stack = ee.Image.cat(imgs).rename(band_names).toFloat().unmask(FILL)
 
     crs = target.rio.crs.to_string()
-    xmin, ymin, xmax, ymax = target.rio.bounds()
-    bounds = [float(xmin - buffer_m), float(ymin - buffer_m),
-              float(xmax + buffer_m), float(ymax + buffer_m)]
-    tiles, _, _ = _tile_bounds(bounds, scale=30, n_bands=len(band_names))
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        das = []
-        for i, (tx0, ty0, tx1, ty1) in enumerate(tiles):
-            region = ee.Geometry.Rectangle([tx0, ty0, tx1, ty1], proj=crs, geodesic=False)
-            url = stack.getDownloadURL({'region': region, 'scale': 30, 'crs': crs,
-                                        'format': 'GEO_TIFF'})
-            resp = requests.get(url, timeout=600)
-            resp.raise_for_status()
-            fp = os.path.join(tmpdir, f'rap16_{year}_{i}.tif')
-            with open(fp, 'wb') as f:
-                f.write(resp.content)
-            das.append(riox.open_rasterio(fp, masked=False).load())
-        da = das[0] if len(das) == 1 else merge_arrays(das)
-
-    da = da.assign_coords(band=band_names)
-    da = da.where(da != FILL)
-    da = da.rio.write_nodata(np.nan).rio.write_crs(crs)
-    da = da.rio.reproject_match(target, resampling=Resampling.nearest)
+    da = _download_stack(stack, band_names, target, buffer_m, f'rap16_{year}')
 
     n = len(ids)
     afg = da.sel(band=[f'p{k:02d}_afg' for k in range(n)]).values * LBS_AC_TO_KG_HA
@@ -178,6 +177,138 @@ def download_rap16_year(year, target, asset=RAP_NPP16, ee_key_path=None, buffer_
                                    f'* {LBS_AC_TO_KG_HA} -> kg/ha',
                      'created': pd.Timestamp.utcnow().isoformat()})
     return ds
+
+
+def _download_stack(stack, band_names, target, buffer_m=200, tag='rap', resampling='nearest'):
+    """
+    Download a multi-band ee.Image (already unmasked to FILL) over the extent
+    of `target` at 30 m in target's CRS, tiling as needed, then regrid onto
+    target. Returns a DataArray (band, y, x) with FILL -> NaN.
+    """
+    import ee
+    import rioxarray as riox
+    from rasterio.enums import Resampling
+    from rioxarray.merge import merge_arrays
+
+    _, _tile_bounds = _woody_helpers()
+    crs = target.rio.crs.to_string()
+    xmin, ymin, xmax, ymax = target.rio.bounds()
+    bounds = [float(xmin - buffer_m), float(ymin - buffer_m),
+              float(xmax + buffer_m), float(ymax + buffer_m)]
+    tiles, _, _ = _tile_bounds(bounds, scale=30, n_bands=len(band_names))
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        das = []
+        for i, (tx0, ty0, tx1, ty1) in enumerate(tiles):
+            region = ee.Geometry.Rectangle([tx0, ty0, tx1, ty1], proj=crs, geodesic=False)
+            url = stack.getDownloadURL({'region': region, 'scale': 30, 'crs': crs,
+                                        'format': 'GEO_TIFF'})
+            resp = requests.get(url, timeout=600)
+            resp.raise_for_status()
+            fp = os.path.join(tmpdir, f'{tag}_{i}.tif')
+            with open(fp, 'wb') as f:
+                f.write(resp.content)
+            das.append(riox.open_rasterio(fp, masked=False).load())
+        da = das[0] if len(das) == 1 else merge_arrays(das)
+
+    da = da.assign_coords(band=band_names)
+    da = da.where(da != FILL)
+    da = da.rio.write_nodata(np.nan).rio.write_crs(crs)
+    return da.rio.reproject_match(target, resampling=getattr(Resampling, resampling))
+
+
+def download_rap_cover_year(year, target, asset=RAP_COVER, ee_key_path=None, buffer_m=200):
+    """
+    RAP v3 fractional cover for one year (AFG, PFG, SHR, TRE, BGR, LTR) over
+    the extent of `target`, regridded (nearest) onto it.
+
+    Returns a DataArray (pft, y, x) of fractions 0-1 with pft labels
+    afg, pfg, shr, tre, bgr, ltr: the input lue_npp.unmix_ndvi expects.
+    Pixels outside RAP's rangeland mask are NaN. Raises if the year is not
+    in the asset yet (RAP adds a year after it ends).
+    """
+    import ee
+
+    _init_ee, _ = _woody_helpers()
+    _init_ee(ee_key_path)
+    coll = ee.ImageCollection(asset).filter(ee.Filter.eq('year', int(year)))
+    if coll.size().getInfo() == 0:
+        raise RuntimeError(f'No {asset} image for {year}')
+    stack = coll.first().select(COVER_BANDS).toFloat().unmask(FILL)
+    da = _download_stack(stack, COVER_BANDS, target, buffer_m, f'rapcover_{year}')
+    da = (da / 100.0).astype('float32')
+    da = da.rename(band='pft').assign_coords(pft=[b.lower() for b in COVER_BANDS])
+    da.name = 'cover'
+    da.attrs.update({'units': 'fraction', 'source_asset': asset, 'year': int(year)})
+    return da
+
+
+def download_rap_mat_year(year, target, asset=RAP_MAT, ee_key_path=None, buffer_m=200):
+    """
+    RAP's mean annual temperature (deg C) for one year, as used in its NPP to
+    biomass conversion, on the target grid (nearest; the asset is ~4 km).
+    """
+    import ee
+
+    _init_ee, _ = _woody_helpers()
+    _init_ee(ee_key_path)
+    coll = ee.ImageCollection(asset).filter(ee.Filter.calendarRange(int(year), int(year), 'year'))
+    if coll.size().getInfo() == 0:
+        raise RuntimeError(f'No {asset} image for {year}')
+    stack = coll.first().select([0]).rename(['MAT']).toFloat().unmask(FILL)
+    da = _download_stack(stack, ['MAT'], target, buffer_m, f'rapmat_{year}').squeeze('band', drop=True)
+    da.name = 'MAT'
+    da.attrs.update({'units': 'deg C', 'source_asset': asset, 'year': int(year)})
+    return da
+
+
+ELEV_ASSET = 'USGS/3DEP/10m_collection'
+UMT_GPP16 = 'UMT/NTSG/v2/LANDSAT/GPP'
+
+
+def download_elevation(target, ee_key_path=None, buffer_m=200):
+    """USGS 3DEP 10 m elevation (m) on the target grid. Robinson et al. 2018
+    used the 10 m NED for air pressure in their VPD calculation."""
+    import ee
+
+    _init_ee, _ = _woody_helpers()
+    _init_ee(ee_key_path)
+    stack = ee.ImageCollection(ELEV_ASSET).select('elevation').mosaic().toFloat().unmask(FILL)
+    da = _download_stack(stack, ['elevation'], target, buffer_m, 'elev').squeeze('band', drop=True)
+    da.name = 'elevation'
+    da.attrs.update({'units': 'm', 'source_asset': ELEV_ASSET})
+    return da
+
+
+def download_umt_gpp16_year(year, target, ee_key_path=None, buffer_m=200):
+    """
+    Robinson et al. 2018's Landsat 16-day GPP (UMT/NTSG/v2/LANDSAT/GPP,
+    1986-2021) on the target grid, in g C m-2 per 16-day period (stored
+    values x 0.0001 kg C m-2 -> x 0.1 g). This is the unpartitioned MOD17
+    GPP that RAP's NPP builds on; with lue_npp's unpartitioned GPP it
+    separates differences in NDVI from differences in the model.
+    Returns a DataArray (period, y, x) with start_doy/end_doy coords.
+    """
+    import ee
+
+    _init_ee, _ = _woody_helpers()
+    _init_ee(ee_key_path)
+    coll = ee.ImageCollection(UMT_GPP16).filterDate(f'{year}-01-01', f'{year + 1}-01-01').select('GPP')
+    n = coll.size().getInfo()
+    if n == 0:
+        raise RuntimeError(f'No {UMT_GPP16} images for {year}')
+    names = [f'p{k:02d}' for k in range(n)]
+    stack = coll.sort('system:time_start').toBands().rename(names).toFloat().unmask(FILL)
+    da = _download_stack(stack, names, target, buffer_m, f'umtgpp_{year}') * 0.1
+    n_days = 366 if pd.Timestamp(f'{year}-12-31').dayofyear == 366 else 365
+    start = np.arange(n) * 16 + 1
+    end = np.minimum(start + 15, n_days)
+    end[-1] = n_days
+    da = da.rename(band='period').assign_coords(period=np.arange(n), start_doy=('period', start),
+                                                end_doy=('period', end))
+    da.name = 'gpp'
+    da.attrs.update({'units': 'g C m-2 per 16-day period', 'source_asset': UMT_GPP16, 'year': int(year)})
+    return da
 
 
 # ---------------------------------------------------------------------------
