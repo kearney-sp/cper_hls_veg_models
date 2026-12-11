@@ -83,6 +83,17 @@ def lue16_path(yr, root=UTIL_ROOT):
     return os.path.join(root, 'lue16', f'cper_lue_prod16_{yr}.nc')
 
 
+def lue_cal_dir(root=UTIL_ROOT):
+    """CPER calibration of the production model (notebook 10): plot NDVI
+    from the temporal stores and the calibration record."""
+    return os.path.join(root, 'lue_cal')
+
+
+def lue16cal_path(yr, root=UTIL_ROOT):
+    """16-day production from the CPER-calibrated model (notebook 10)."""
+    return os.path.join(root, 'lue16cal', f'{PREFIX}_lue_cal_prod16_{yr}.nc')
+
+
 def read_netcdf(path, **kwargs):
     """Load a netCDF fully into memory and close the file, so no open handle
     (and HDF5 lock) is left behind to block a later rewrite."""

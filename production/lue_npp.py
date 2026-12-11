@@ -106,11 +106,22 @@ NDVI_MIN, NDVI_MAX = 0.03, 0.96   # 2nd and 98th percentiles of NDVI
 FPAR_MIN, FPAR_MAX = 0.001, 0.95
 
 
-def ndvi_to_fpar(ndvi):
+def ndvi_to_fpar(ndvi, ndvi_min=NDVI_MIN, ndvi_max=NDVI_MAX):
     """Linear NDVI -> FPAR [R18SI eq. 11]. Clipped to [FPAR_MIN, FPAR_MAX]
-    (our guard; the paper does not say how out-of-range NDVI is handled)."""
-    fpar = (ndvi - NDVI_MIN) * (FPAR_MAX - FPAR_MIN) / (NDVI_MAX - NDVI_MIN) + FPAR_MIN
+    (our guard; the paper does not say how out-of-range NDVI is handled).
+    ndvi_min/ndvi_max default to R18's values; the CPER calibration raises
+    ndvi_min so dormant-season NDVI gives little or no FPAR."""
+    fpar = (ndvi - ndvi_min) * (FPAR_MAX - FPAR_MIN) / (ndvi_max - ndvi_min) + FPAR_MIN
     return np.minimum(np.maximum(fpar, FPAR_MIN), FPAR_MAX)
+
+
+def linear_fpar(ndvi_min=NDVI_MIN, ndvi_max=NDVI_MAX):
+    """ndvi_to_fpar with a different NDVI floor, as a one-argument function
+    for herb_production_daily(fpar_fn=...). Named so output attrs record it."""
+    def fpar_fn(ndvi):
+        return ndvi_to_fpar(ndvi, ndvi_min, ndvi_max)
+    fpar_fn.__name__ = f'ndvi_to_fpar(ndvi_min={ndvi_min:.4f}, ndvi_max={ndvi_max:.4f})'
+    return fpar_fn
 
 
 def fpar_to_lai(fpar, p):

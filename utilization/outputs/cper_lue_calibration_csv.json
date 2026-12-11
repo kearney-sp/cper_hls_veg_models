@@ -1,0 +1,130 @@
+{
+ "base_biome": "GR_L30",
+ "fit_set": "lue_ndvi_tmax_novpd",
+ "fitted": [
+  "lue_max",
+  "ndvi_min",
+  "tmin_max"
+ ],
+ "fixed": {
+  "vpd_min": 1000000000.0,
+  "vpd_max": 1000000001.0
+ },
+ "params": {
+  "lue_max": 0.002108092361589542,
+  "tmin_min": -11.57,
+  "tmin_max": 22.8176023218618,
+  "vpd_min": 1000000000.0,
+  "vpd_max": 1000000001.0,
+  "lai_max": 6.606,
+  "sla": 37.5,
+  "froot_leaf_ratio": 2.6,
+  "livewood_leaf_ratio": 0.0,
+  "leaf_mr_base": 0.0098,
+  "froot_mr_base": 0.00819,
+  "livewood_mr_base": 0.0,
+  "q10_froot": 2.0,
+  "q10_livewood": 2.0,
+  "ndvi_min": 0.18697764138051493
+ },
+ "ndvi_source": "csv",
+ "n_plot_years": 852,
+ "years": [
+  2014,
+  2015,
+  2016,
+  2017,
+  2018,
+  2019,
+  2020,
+  2021,
+  2022
+ ],
+ "cv": {
+  "plot_n": 852.0,
+  "plot_r": 0.7051,
+  "plot_r2": 0.4849,
+  "plot_rmse": 419.2042,
+  "plot_bias": -8.1417,
+  "plot_ratio_means": 0.9922,
+  "pastyr_n": 180.0,
+  "pastyr_r": 0.7767,
+  "pastyr_rmse": 324.0649,
+  "year_n": 9.0,
+  "year_r": 0.881,
+  "year_rmse": 212.3535
+ },
+ "cv_baselines": {
+  "rap": {
+   "plot_n": 852.0,
+   "plot_r": 0.7099,
+   "plot_r2": 0.282,
+   "plot_rmse": 494.952,
+   "plot_bias": -173.1195,
+   "plot_ratio_means": 0.835,
+   "pastyr_n": 180.0,
+   "pastyr_r": 0.7822,
+   "pastyr_rmse": 391.0889,
+   "year_n": 9.0,
+   "year_r": 0.9035,
+   "year_rmse": 315.8482
+  },
+  "rap_scaled": {
+   "plot_n": 852.0,
+   "plot_r": 0.6718,
+   "plot_r2": 0.3702,
+   "plot_rmse": 463.5616,
+   "plot_bias": -4.645,
+   "plot_ratio_means": 0.9956,
+   "pastyr_n": 180.0,
+   "pastyr_r": 0.7373,
+   "pastyr_rmse": 367.3381,
+   "year_n": 9.0,
+   "year_r": 0.8473,
+   "year_rmse": 267.3465
+  },
+  "faithful": {
+   "plot_n": 852.0,
+   "plot_r": 0.6366,
+   "plot_r2": 0.2756,
+   "plot_rmse": 497.15,
+   "plot_bias": -120.4687,
+   "plot_ratio_means": 0.8852,
+   "pastyr_n": 180.0,
+   "pastyr_r": 0.7126,
+   "pastyr_rmse": 392.1568,
+   "year_n": 9.0,
+   "year_r": 0.8266,
+   "year_rmse": 307.7174
+  },
+  "faithful_scaled": {
+   "plot_n": 852.0,
+   "plot_r": 0.5745,
+   "plot_r2": 0.2872,
+   "plot_rmse": 493.1394,
+   "plot_bias": -3.8097,
+   "plot_ratio_means": 0.9964,
+   "pastyr_n": 180.0,
+   "pastyr_r": 0.6413,
+   "pastyr_rmse": 397.0717,
+   "year_n": 9.0,
+   "year_r": 0.7372,
+   "year_rmse": 302.1673
+  },
+  "iapar_ols": {
+   "plot_n": 852.0,
+   "plot_r": 0.6756,
+   "plot_r2": 0.4535,
+   "plot_rmse": 431.8135,
+   "plot_bias": 9.9831,
+   "plot_ratio_means": 1.0095,
+   "pastyr_n": 180.0,
+   "pastyr_r": 0.739,
+   "pastyr_rmse": 339.8621,
+   "year_n": 9.0,
+   "year_r": 0.8385,
+   "year_rmse": 230.226
+  }
+ },
+ "created": "2026-12-11T15:23:50"
+}
