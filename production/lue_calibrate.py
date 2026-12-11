@@ -115,8 +115,24 @@ def load_plot_attrs(repo_root):
     return pd.read_csv(_path(repo_root, PLOT_ATTR_CSV))
 
 
+MET_YEARS = (2014, 2022)
+
+
 def load_met(repo_root, path=None):
-    with xr.open_dataset(path or _path(repo_root, GRIDMET_NC)) as ds:
+    """
+    Daily gridMET over the plots for MET_YEARS. The .nc is git-ignored (the
+    repo ignores *.nc), so on a fresh clone it is downloaded once from the
+    gridMET OPeNDAP server (needs internet) and cached at the same path.
+    """
+    path = path or _path(repo_root, GRIDMET_NC)
+    if not os.path.exists(path):
+        attrs = load_plot_attrs(repo_root)
+        bounds = (attrs['lon'].min(), attrs['lat'].min(), attrs['lon'].max(), attrs['lat'].max())
+        print(f'{path} not found; downloading gridMET {MET_YEARS[0]}-{MET_YEARS[1]}')
+        met = ln.load_gridmet(bounds, f'{MET_YEARS[0]}-01-01', f'{MET_YEARS[1]}-12-31', buffer_deg=0.05)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        met.astype('float32').to_netcdf(path, encoding={v: {'zlib': True, 'complevel': 4} for v in met.data_vars})
+    with xr.open_dataset(path) as ds:
         return ds.load()
 
 
