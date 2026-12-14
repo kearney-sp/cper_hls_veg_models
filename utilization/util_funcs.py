@@ -56,8 +56,29 @@ def sos_base_path(root=UTIL_ROOT):
     return os.path.join(root, 'cper_sos_base_bm_2015_2025.nc')
 
 
-def util_zarr_path(yr, root=UTIL_ROOT):
-    return os.path.join(root, 'daily', f'cper_util_{yr}.zarr')
+# Production that drives utilization (notebook 03's prod_source): RAP 16-day
+# (default), our CPER-calibrated model (notebook 10) or the RAP-faithful
+# reimplementation (notebook 09, partitioned 'her'). All share the rap16 layout.
+PROD_SOURCES = ('rap16', 'lue16cal', 'lue16')
+
+
+def prod16_path(yr, source='rap16', root=UTIL_ROOT):
+    if source not in PROD_SOURCES:
+        raise ValueError(f'prod_source must be one of {PROD_SOURCES}, not {source!r}')
+    return {'rap16': rap16_path, 'lue16cal': lue16cal_path, 'lue16': lue16_path}[source](yr, root)
+
+
+def output_suffix(source='rap16'):
+    """'' for RAP (the original file names), '_{source}' otherwise, so outputs
+    driven by different production sources sit side by side."""
+    if source not in PROD_SOURCES:
+        raise ValueError(f'prod_source must be one of {PROD_SOURCES}, not {source!r}')
+    return '' if source == 'rap16' else f'_{source}'
+
+
+def util_zarr_path(yr, root=UTIL_ROOT, source='rap16'):
+    """Daily utilization store; RAP-driven ones keep the original 'daily' folder."""
+    return os.path.join(root, 'daily' + output_suffix(source), f'cper_util_{yr}.zarr')
 
 
 # RAP-style production from our own NDVI (notebooks 08-09, production/lue_npp.py)

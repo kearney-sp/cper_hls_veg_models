@@ -30,7 +30,7 @@ Other details:
 |---|---|---|
 | `01_download_rap_16day.ipynb` | `hls_nrt_gee_env` | `$UTIL_ROOT/rap16/cper_rap_prod16_{yr}.nc` |
 | `02_sos_base_bm.ipynb` | `hls_nrt_env` | `$UTIL_ROOT/cper_sos_base_bm_2015_2025.nc` |
-| `03_utilization_daily.ipynb` | `hls_nrt_env` | `$UTIL_ROOT/daily/cper_util_{yr}.zarr` (date, y, x; EPSG:5070) |
+| `03_utilization_daily.ipynb` | `hls_nrt_env` | `$UTIL_ROOT/daily/cper_util_{yr}.zarr` (date, y, x; EPSG:5070). With `prod_source` other than `'rap16'`, it writes `$UTIL_ROOT/daily_{prod_source}/` instead (see *Production source* below). |
 | `04_pasture_summaries.ipynb` | `hls_nrt_env` | `outputs/cper_pasture_utilization_2015_2025.csv` |
 | `05_validation.ipynb` | `hls_nrt_env` | figures and tables (reference loss, scale check, timing, stocking, LTGI ranking) |
 | `06_carm_trm_evenness.ipynb` | `hls_nrt_env` | `outputs/cper_carm_trm_evenness_2015_2023.csv`, `..._stats_2015_2023.csv`, `outputs/figs/carm_trm_evenness/` (Camargo evenness of biomass, production and utilization, CARM vs TRM) |
@@ -44,6 +44,13 @@ Paths:
 - `UTIL_ROOT` defaults to `/90daydata/cper_neon_aop/utilization`, which is scratch storage.
 - Outputs are also copied to `UTIL_PERSIST` (`/project/cper_neon_aop/utilization`).
 - Inputs are read from `$HLS_NRT_ROOT/zarr/cper/` (temporal stores and woody mask).
+
+Production source (`prod_source`):
+
+- Notebooks 03–07 each have a `prod_source` parameter. It can be `'rap16'` (default, RAP), `'lue16cal'` (CPER-calibrated, notebook 10) or `'lue16'` (RAP-faithful, notebook 09).
+- Notebook 03 reads production from `uf.prod16_path(yr, prod_source)` and skips any year whose file is missing. It records `prod_source` and `prod_file` in the zarr attrs.
+- With `'rap16'`, every path is unchanged. With any other source, the daily zarrs go to `daily_{prod_source}/`, and the CSVs and figure folders from 04–07 get a `_{prod_source}` suffix (for example `outputs/cper_pasture_utilization_2015_2025_lue16cal.csv`). The RAP and alternative runs can therefore sit side by side.
+- To run the calibrated version, set `prod_source = 'lue16cal'` in 03 and run it, then set the same value in 04, 05, 06 and 07 and run them in order. `lue16cal` has only `her`, which is all that 03 uses.
 
 Shared code:
 
@@ -64,15 +71,15 @@ Shared code:
 - **Grazing records.** CARM/TRM records run 2013–2023 and LTGI records 2000–2024, so 2024–2025 can only be checked partially.
 - **Negative removal** (`neg_flag`) is kept as-is, not clipped. It flags places and dates where HLS biomass exceeds `base_bm + cumP`, which is a sign of a scale mismatch between RAP and HLS.
 - **What `removal` includes.** It is all disappearance: grazing intake, trampling, prairie dogs and insects, as well as residual loss. Expected intake from stocking (notebook 05) is therefore a lower bound.
-- **Our own production (notebooks 08–09).** `lue16` files use the same variables and 16-day periods as `rap16` (`afg`, `pfg`, `her`, kg/ha per period). To drive utilization with them, notebook 03 can read `uf.lue16_path(yr)` in place of `uf.rap16_path(yr)`. Points to check:
+- **Our own production (notebooks 08–09).** `lue16` files use the same variables and 16-day periods as `rap16` (`afg`, `pfg`, `her`, kg/ha per period). To drive utilization with them, set `prod_source = 'lue16'` in notebooks 03–07. Points to check:
   - MAT comes from RAP's `gridmet-MAT` asset. We could not reproduce it from gridMET: our values run about 1.5–2 °C low, which would lower AGB by about 10%. Notebook 09 falls back to gridMET and sets `mat_source` when the asset is missing.
   - In the pasture-scale smoke test, pure-grassland production matched RAP to within 0.98–1.08. The partitioned (RAP-method) version was 0.73–0.95. Notebook 09 reports both. The partitioned result depends on how well the HLS NDVI unmixes against RAP cover; check `endmember_ndvi`.
   - The notebook 08 kernel on Atlas may be named `hls_nrt_ee_env` rather than `hls_nrt_gee_env`.
-- **CPER-calibrated production (notebook 10).** `lue16cal` has the same period layout as `rap16`, but only `her`. Notebook 03 can read `uf.lue16cal_path(yr)` in place of `uf.rap16_path(yr)`.
+- **CPER-calibrated production (notebook 10).** `lue16cal` has the same period layout as `rap16`, but only `her`. To drive utilization with it, set `prod_source = 'lue16cal'` in notebooks 03–07.
   - **Current model (`base_novpd`, chosen 2026-12-14).** Two fitted parameters: LUEmax 0.0015 and an NDVI offset of 0.029. VPD limitation is off. The FPAR floor is set per pixel and year, as the `early_cummin` NDVI background plus the offset. That background is the Jan–Mar median NDVI, capped from April on by the lowest NDVI seen since then.
     - Fit on the plot CSV NDVI (852 caged plot-years, 2014–2022), leave-one-year-out plot RMSE is 397 kg/ha (r 0.74), and year means reach r 0.91 (RMSE 179).
     - For comparison: RAP 495 (bias −173, year r 0.90), the RAP-faithful model 497, the iAPAR regression 432, and the earlier fixed-floor fit 419.
-    - The fixed-floor fit on zarr NDVI on Atlas (2015–2022) matched the CSV fit, and zarr and CSV NDVI agree for 2015–2022. **Rerun notebook 10 on Atlas** to refit with the baseline and remap.
+    - The fixed-floor fit on zarr NDVI on Atlas (2015–2022) matched the CSV fit, and zarr and CSV NDVI agree for 2015–2022. The Atlas rerun with the baseline (zarr NDVI, 760 plot-years, 2015–2022) chose `base_novpd` again: LUEmax 0.00153 and offset 0.031. Its CV RMSE is 394 (r 0.75, year r 0.91), against 493 for RAP. The map at the plots reproduces the in-sample fit (RMSE 370 vs 371).
   - **Why the baseline.** RAP diverges from our NDVI in 2023–2025 because its cover maps capture a real change in plant community after the 2022 drought. October 2023 CARM VOR hits track RAP's annual cover (r 0.79) and perennial cover (r 0.71), and Russian thistle replaced blue grama in 21N, 22E, 28N, CN and 22W.
     - Those pastures had a raised dormant NDVI from standing dead thistle and litter. A fixed floor read it as growth, so the 2024 pattern was lost (r 0.24 with Landsat greenness above dormant).
     - With the baseline, a model driven by Landsat pasture NDVI recovers that pattern (r 0.89) and fits the clips better.
