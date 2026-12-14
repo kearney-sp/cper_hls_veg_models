@@ -114,8 +114,11 @@ def carm_trm_event_dates(grazing, blocks, years, default_in=(5, 15), default_off
     Notes
     -----
     * herd_in / herd_off are CPER-wide: the earliest DateIn and latest
-      DateOut over all CARM and TRM records that year. (TRM dates are
-      missing in 2020-2021, so the CARM records set them there.)
+      DateOut over all CARM and TRM records that year, using only dates
+      from the CARM table (date_source == 'CARM'). TRM dates are missing
+      there in 2020-2021, so the CARM records set them; 15E's dates in
+      those years come from the LTGI table, which runs about a day off
+      the CARM table, and are left out.
     * carm_in / carm_out are the first DateIn and last DateOut of the
       block's CARM pasture. A pasture grazed in more than one bout (split
       herds in 2020 and 2022) spans first entry to last exit, with
@@ -126,7 +129,8 @@ def carm_trm_event_dates(grazing, blocks, years, default_in=(5, 15), default_off
     rows = []
     for yr in years:
         gy = g[g['Year'] == yr]
-        din, dout = gy['DateIn'].min(), gy['DateOut'].max()
+        own = gy if 'date_source' not in gy else gy[gy['date_source'] == 'CARM']
+        din, dout = own['DateIn'].min(), own['DateOut'].max()
         from_records = pd.notnull(din) and pd.notnull(dout)
         if pd.isnull(din):
             din = pd.Timestamp(yr, *default_in)

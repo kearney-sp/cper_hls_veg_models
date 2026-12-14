@@ -113,6 +113,22 @@ def test_calc_sos_matches_plot_level_outputs():
     print(f'  calc_sos_1d matched {n_ok}/{n_tot} plot-years')
 
 
+def test_grazing_records_15e_dates():
+    """15E is TRM and LTGI_MOD: one record per year, with LTGI dates filling
+    the TRM records that have none (2020-2021)."""
+    g = uf.load_grazing_records(REPO)
+    e = g[(g['Pasture'] == '15E') & g['Year'].between(2015, 2024)]
+    assert not e.duplicated(['Year', 'Pasture']).any()
+    assert e['DateIn'].notnull().all() and e['DateOut'].notnull().all()
+    filled = e[e['Year'].isin([2020, 2021])]
+    assert (filled['source'] == 'CARM').all() and (filled['date_source'] == 'LTGI').all()
+    assert filled.set_index('Year')['DateOut'].dt.strftime('%m-%d').to_dict() == {2020: '10-03', 2021: '10-02'}
+    # rows dated by their own table are untouched
+    assert (g.loc[g['source'] == 'LTGI', 'date_source'] == 'LTGI').all()
+    assert (g.loc[(g['source'] == 'CARM') & ~((g['Pasture'] == '15E') & g['Year'].isin([2020, 2021])),
+                  'date_source'] == 'CARM').all()
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in tests:

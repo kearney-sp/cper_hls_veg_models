@@ -491,7 +491,12 @@ def load_grazing_records(repo_root):
     """
     Combine CARM/TRM grazing records (2013-2023) and LTGI 28-day stocking
     (2000-2024) into one table: Year, Pasture, Treatment, Rest, NumSteers,
-    DateIn, DateOut, source.
+    DateIn, DateOut, source, date_source.
+
+    15E is both LTGI_MOD and TRM from 2014 on, so it appears in both tables.
+    The CARM/TRM record is kept, but where it has no DateIn/DateOut (TRM in
+    2020-2021) those are taken from the LTGI record; date_source says which
+    table each row's dates came from.
     """
     carm = pd.read_csv(os.path.join(repo_root, 'data/ground/grazing/CARM_ActualGrazingInfov4_2013-2023.csv'))
     carm = carm.assign(
@@ -500,7 +505,7 @@ def load_grazing_records(repo_root):
         DateOut=pd.to_datetime(carm['DateOutPasture'], format='%m/%d/%Y', errors='coerce'),
         Rest=carm['Rest'].fillna(0).astype(int),
         source='CARM')
-    carm = carm[['Year', 'Pasture', 'Treatment', 'Rest', 'NumSteers', 'DateIn', 'DateOut', 'source']]
+    carm = carm[['Year', 'Pasture', 'Treatment', 'Rest', 'NumSteers', 'DateIn', 'DateOut', 'source']].copy()
 
     ltgi = pd.read_csv(os.path.join(
         repo_root, 'data/ground/cattle_weights/cper_28day_stocking_rate_2000-present_2024-10-28.csv'))
@@ -514,7 +519,18 @@ def load_grazing_records(repo_root):
         'DateIn': pd.to_datetime(ltgi['Actual.on.date']),
         'DateOut': pd.to_datetime(ltgi['Actual.off.date']),
         'source': 'LTGI'})
-    # 15E is both LTGI_MOD and TRM in 2014+; keep the CARM/TRM record there
-    dup = ltgi.merge(carm[['Year', 'Pasture']], on=['Year', 'Pasture'], how='inner')
-    ltgi = ltgi[~ltgi.set_index(['Year', 'Pasture']).index.isin(dup.set_index(['Year', 'Pasture']).index)]
-    return pd.concat([carm, ltgi], ignore_index=True)
+    # 15E is both LTGI_MOD and TRM in 2014+; keep the CARM/TRM record there,
+    # filling dates it lacks from the LTGI record of the same pasture-year
+    key = ['Year', 'Pasture']
+    lt_dates = ltgi.drop_duplicates(key).set_index(key)[['DateIn', 'DateOut']]
+    carm['date_source'] = 'CARM'
+    fill = carm['DateIn'].isna() & carm['DateOut'].isna()
+    idx = pd.MultiIndex.from_frame(carm.loc[fill, key])
+    fill_in = lt_dates['DateIn'].reindex(idx).values
+    fill_out = lt_dates['DateOut'].reindex(idx).values
+    carm.loc[fill, 'DateIn'] = fill_in
+    carm.loc[fill, 'DateOut'] = fill_out
+    carm.loc[fill & carm['DateIn'].notna(), 'date_source'] = 'LTGI'
+    ltgi['date_source'] = 'LTGI'
+    dup = ltgi.set_index(key).index.isin(carm.set_index(key).index)
+    return pd.concat([carm, ltgi[~dup]], ignore_index=True)
