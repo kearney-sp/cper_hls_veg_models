@@ -16,7 +16,7 @@ def synthetic_plot_years(n=60, seed=0):
     tday = tmin + 14
     vpd = np.clip(800 + 2500 * np.sin(np.pi * (day - 15) / 365.0), 100, None)[None, :].repeat(n, 0)
     swrad = (12 + 14 * np.sin(np.pi * (day - 15) / 365.0))[None, :].repeat(n, 0)
-    years = np.repeat(np.arange(2014, 2014 + n // 10), 10)[:n]
+    years = 2014 + np.arange(n) // 10
     meta = pd.DataFrame({'Id': [f'P{i}' for i in range(n)], 'Pasture': [f'X{i % 6}' for i in range(n)],
                          'Year': years, 'clip_doy': rng.integers(205, 225, n), 'biomass': 0.0})
     ndvi[:, 365] = np.nan  # pad day of a non-leap year
@@ -98,6 +98,56 @@ def test_plot_means_on_grid():
     expect = vals[0, :2, :2].mean()
     np.testing.assert_allclose(out['value'].values, [expect, 2 * expect])
     assert (out['n_pix'] == 4).all()
+
+
+def test_baseline_array_matches_xarray():
+    """Plot-year arrays and map grids must give the same baseline."""
+    py = synthetic_plot_years(n=4)
+    dates = ln.year_dates(2021)
+    nd = len(dates)
+    ndvi = py.ndvi[:, :nd].copy()
+    ndvi[1, 150:200] -= 0.06            # a mid-season background drop for early_cummin
+    da = xr.DataArray(ndvi.T[:, :, None], dims=('date', 'y', 'x'), coords={'date': dates})
+    arr = np.full((4, 366), np.nan)
+    arr[:, :nd] = ndvi
+    for m in ln.BASELINE_METHODS:
+        b_xr = ln.ndvi_baseline(da, m)
+        b_np = lc.baseline_from_array(arr, m)
+        if 'date' in b_xr.dims:
+            np.testing.assert_allclose(b_np[:, :nd], b_xr.isel(x=0).transpose('y', 'date').values, rtol=1e-6, err_msg=m)
+        else:
+            np.testing.assert_allclose(b_np[:, 0], b_xr.isel(x=0).values, rtol=1e-6, err_msg=m)
+
+
+def test_early_cummin_only_bites_when_background_drops():
+    py = synthetic_plot_years(n=3)
+    hi = py.ndvi.copy()
+    hi[:, 90:] += 0.01                   # NDVI stays above the early median after DOY 90
+    em = lc.baseline_from_array(hi, 'early_median')
+    ec = lc.baseline_from_array(hi, 'early_cummin')
+    np.testing.assert_allclose(ec[:, :365], np.broadcast_to(em, (3, 365)))
+    low = hi.copy()
+    low[:, 200:220] = em - 0.05
+    ec2 = lc.baseline_from_array(low, 'early_cummin')
+    assert np.allclose(ec2[:, 210], em[:, 0] - 0.05) and np.allclose(ec2[:, 100], em[:, 0])
+
+
+def test_baseline_params_match_map_path():
+    """A baseline calibration gives the same numbers on plot arrays and on a grid."""
+    py = synthetic_plot_years(n=6)
+    params = {**lc.default_params(), 'lue_max': 0.0015, 'ndvi_offset': 0.03, **lc.NO_VPD, **lc.BASELINE}
+    i, dates = 2, ln.year_dates(2021)
+    nd = len(dates)
+    ndvi = xr.DataArray(py.ndvi[i, :nd], dims='date', coords={'date': dates})
+    met = xr.Dataset({v: ('date', getattr(py, v)[i, :nd]) for v in lc.MET_VARS}, coords={'date': dates})
+    b = ln.ndvi_baseline(ndvi, params['baseline'])
+    d = ln.herb_production_daily(ndvi, met, py.mat[i], clip='daily', **lc.model_kwargs(params, baseline=b))
+    np.testing.assert_allclose(d['her'].values, lc.daily_agb(py, params)[i, :nd], rtol=1e-5, atol=1e-6)
+    try:
+        lc.model_kwargs(params)
+        raise AssertionError('missing baseline should raise')
+    except ValueError:
+        pass
 
 
 if __name__ == '__main__':

@@ -1,0 +1,178 @@
+"""
+Earth Engine extractions behind data/training/lue/ (production calibration and
+the 2023-2025 RAP divergence diagnosis). Run from production/.
+
+    # 1. GeoJSON inputs from the repo shapefiles (needs geopandas, e.g. hls_nrt_env)
+    python ee_lue_extracts.py geojson OUT_DIR
+    # 2. EE extractions (need earthengine-api; plot_rap16 also imports
+    #    utilization/rap_funcs.py, so it needs xarray too, e.g. hls_nrt_ee_env)
+    python ee_lue_extracts.py plot_elev_mat     OUT_DIR/plot_centroids.csv ../data/training/lue/cper_plot_elev_mat.csv
+    python ee_lue_extracts.py plot_rap16        OUT_DIR/plots_4326.geojson ../data/training/lue/cper_plot_rap16_2014_2022.csv 2014 2022
+    python ee_lue_extracts.py pasture_composites OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_rapcover_2015_2025.csv 2015 2025
+    python ee_lue_extracts.py pasture_scenes    OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_scenes_2015_2025.csv 2015 2025
+
+Outputs:
+  plot_elev_mat       3DEP elevation and RAP gridmet-MAT (2014-2025) at each
+                      plot centroid, joined to the centroid table.
+  plot_rap16          RAP 16-day herbaceous production (kg/ha, afg/pfg)
+                      averaged over each plot polygon.
+  pasture_composites  RAP v3 cover by pasture and year, plus Landsat 8/9
+                      Collection 2 NDVI median composites: dormant (Jan-Mar and
+                      Nov-Dec), season (Apr 15-Oct 15), peak (Jun-Aug) and the
+                      season max. Pastures are the 2022 pasture polygons
+                      (util_funcs.load_units(2022)), exclosures excluded.
+  pasture_scenes      Per-scene Landsat 8/9 NDVI by pasture: mean over clear
+                      pixels and the clear fraction, for building daily
+                      pasture NDVI series independent of the HLS pipeline.
+"""
+import csv
+import json
+import os
+import sys
+
+
+def _ee():
+    import ee
+    ee.Initialize()
+    return ee
+
+
+def _fc_from_geojson(ee, path, key):
+    gj = json.load(open(path))
+    return ee.FeatureCollection([ee.Feature(ee.Geometry(f['geometry']), {key: f['properties'][key]})
+                                 for f in gj['features']])
+
+
+def _landsat_ndvi(ee, aoi):
+    """Landsat 8 + 9 Collection 2 L2 NDVI with clouds, cirrus, shadows and
+    snow masked (QA_PIXEL bits 1-5)."""
+    def f(img):
+        mask = img.select('QA_PIXEL').bitwiseAnd(0b111110).eq(0)
+        sr = img.select(['SR_B4', 'SR_B5']).multiply(0.0000275).add(-0.2)
+        return (sr.normalizedDifference(['SR_B5', 'SR_B4']).rename('ndvi').updateMask(mask)
+                .copyProperties(img, ['system:time_start', 'SPACECRAFT_ID']))
+    coll = (ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
+            .merge(ee.ImageCollection('LANDSAT/LC09/C02/T1_L2')).filterBounds(aoi))
+    return ee.ImageCollection(coll.map(f))
+
+
+def cmd_geojson(out_dir):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utilization'))
+    import geopandas as gpd
+    import util_funcs as uf
+    import lue_calibrate as lc
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+    os.makedirs(out_dir, exist_ok=True)
+    g = lc.load_plots(repo)
+    c = g.geometry.centroid
+    ll = gpd.GeoSeries(c, crs=g.crs).to_crs(4326)
+    cent = g[['Pasture', 'Id']].copy()
+    cent['x_utm13'], cent['y_utm13'] = c.x.round(1), c.y.round(1)
+    cent['lon'], cent['lat'] = ll.x.round(6), ll.y.round(6)
+    cent.to_csv(os.path.join(out_dir, 'plot_centroids.csv'), index=False)
+    g[['Id', 'geometry']].to_crs(4326).to_file(os.path.join(out_dir, 'plots_4326.geojson'), driver='GeoJSON')
+    u = uf.load_units(2022, repo, 'EPSG:4326')
+    u[u['unit_type'] == 'pasture'][['Pasture', 'geometry']].to_file(
+        os.path.join(out_dir, 'pastures_4326.geojson'), driver='GeoJSON')
+
+
+def cmd_plot_elev_mat(centroids_csv, out_csv, y0=2014, y1=2025):
+    import pandas as pd
+    ee = _ee()
+    rows = list(csv.DictReader(open(centroids_csv)))
+    fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point([float(r['lon']), float(r['lat'])]), {'Id': r['Id']})
+                               for r in rows])
+    mat = ee.ImageCollection('projects/rap-data-365417/assets/gridmet-MAT')
+    img = ee.ImageCollection('USGS/3DEP/10m_collection').select('elevation').mosaic().rename('elev_m')
+    for yr in range(int(y0), int(y1) + 1):
+        img = img.addBands(mat.filter(ee.Filter.calendarRange(yr, yr, 'year')).first().select([0]).rename(f'mat_{yr}'))
+    res = img.reduceRegions(fc, ee.Reducer.first(), scale=10).getInfo()['features']
+    vals = pd.DataFrame([ft['properties'] for ft in res])
+    out = pd.read_csv(centroids_csv).merge(vals, on='Id')
+    for c in out.columns:
+        if c == 'elev_m' or c.startswith('mat_'):
+            out[c] = out[c].round(3)
+    out.to_csv(out_csv, index=False)
+
+
+def cmd_plot_rap16(plots_geojson, out_csv, y0, y1):
+    import pandas as pd
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'utilization'))
+    import rap_funcs as rf
+    ee = _ee()
+    fc = _fc_from_geojson(ee, plots_geojson, 'Id')
+    mat_coll = ee.ImageCollection(rf.RAP_MAT)
+    rows = []
+    for yr in range(int(y0), int(y1) + 1):
+        per = rf.period_table(yr)
+        imgs = [rf.npp_to_agb_lbs(ee.Image(i), mat_coll) for i in per['id']]
+        names = [f'p{k:02d}_{v}' for k in range(len(imgs)) for v in ('afg', 'pfg')]
+        stack = ee.Image.cat(imgs).rename(names)
+        res = stack.reduceRegions(fc, ee.Reducer.mean(), scale=30, crs='EPSG:5070').getInfo()['features']
+        for ft in res:
+            p = ft['properties']
+            for k, (s, e) in enumerate(zip(per['start_doy'], per['end_doy'])):
+                rows.append({'Id': p['Id'], 'Year': yr, 'period': k, 'start_doy': int(s), 'end_doy': int(e),
+                             'afg': p[f'p{k:02d}_afg'] * rf.LBS_AC_TO_KG_HA,
+                             'pfg': p[f'p{k:02d}_pfg'] * rf.LBS_AC_TO_KG_HA})
+        print(yr, len(per), 'periods', flush=True)
+    pd.DataFrame(rows).round(3).to_csv(out_csv, index=False)
+
+
+def cmd_pasture_composites(pastures_geojson, out_csv, y0, y1):
+    import pandas as pd
+    ee = _ee()
+    fc = _fc_from_geojson(ee, pastures_geojson, 'Pasture')
+    ls = _landsat_ndvi(ee, fc.geometry().bounds())
+    cover = ee.ImageCollection('projects/rap-data-365417/assets/vegetation-cover-v3')
+    rows = []
+    for yr in range(int(y0), int(y1) + 1):
+        img = cover.filter(ee.Filter.calendarRange(yr, yr, 'year')).first().select(
+            ['AFG', 'PFG', 'SHR', 'TRE', 'BGR', 'LTR'])
+        season = ls.filterDate(f'{yr}-04-15', f'{yr}-10-15')
+        comps = {'ndvi_peak': ls.filterDate(f'{yr}-06-01', f'{yr}-09-01').median(),
+                 'ndvi_season': season.median(),
+                 'ndvi_dormant': ls.filterDate(f'{yr}-01-01', f'{yr}-03-31')
+                 .merge(ls.filterDate(f'{yr}-11-01', f'{yr + 1}-01-01')).median(),
+                 'ndvi_max': season.max()}
+        for k, c in comps.items():
+            img = img.addBands(c.rename(k))
+        res = img.reduceRegions(fc, ee.Reducer.mean(), scale=30, crs='EPSG:32613').getInfo()['features']
+        n_sc = season.size().getInfo()
+        rows += [{'year': yr, 'n_scenes_season': n_sc, **ft['properties']} for ft in res]
+        print(yr, n_sc, flush=True)
+    pd.DataFrame(rows).to_csv(out_csv, index=False)
+
+
+def cmd_pasture_scenes(pastures_geojson, out_csv, y0, y1):
+    import pandas as pd
+    ee = _ee()
+    fc = _fc_from_geojson(ee, pastures_geojson, 'Pasture')
+    ls = _landsat_ndvi(ee, fc.geometry().bounds())
+
+    def per_scene(img):
+        nd = img.select('ndvi')
+        both = nd.addBands(nd.mask().gt(0).unmask(0).rename('clear'))
+        red = both.reduceRegions(fc, ee.Reducer.mean(), scale=30, crs='EPSG:32613')
+        return red.map(lambda f: f.set({'time': img.get('system:time_start'),
+                                        'sensor': img.get('SPACECRAFT_ID')}))
+    rows = []
+    for yr in range(int(y0), int(y1) + 1):
+        n = 0
+        for m0 in (1, 4, 7, 10):   # quarters keep each query under EE's 5000-element limit
+            end = f'{yr}-{m0 + 3:02d}-01' if m0 < 10 else f'{yr + 1}-01-01'
+            feats = ls.filterDate(f'{yr}-{m0:02d}-01', end).map(per_scene).flatten()
+            res = feats.filter(ee.Filter.gt('clear', 0)).getInfo()['features']
+            rows += [ft['properties'] for ft in res]
+            n += len(res)
+        print(yr, n, 'pasture-scenes', flush=True)
+    d = pd.DataFrame(rows)
+    d['date'] = pd.to_datetime(d['time'], unit='ms').dt.normalize()
+    d[['Pasture', 'date', 'sensor', 'ndvi', 'clear']].sort_values(['Pasture', 'date']).round(4).to_csv(
+        out_csv, index=False)
+
+
+if __name__ == '__main__':
+    cmd, *args = sys.argv[1:]
+    {'geojson': cmd_geojson, 'plot_elev_mat': cmd_plot_elev_mat, 'plot_rap16': cmd_plot_rap16,
+     'pasture_composites': cmd_pasture_composites, 'pasture_scenes': cmd_pasture_scenes}[cmd](*args)

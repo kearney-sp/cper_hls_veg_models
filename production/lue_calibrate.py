@@ -12,7 +12,9 @@ for the NPP->biomass conversion, and daily NPP clipped at 0, all as in
 lue_npp.py. FIT_SETS lists the candidate parameter sets: LUEmax; + the NDVI
 floor of the FPAR relation; then with the VPD scalar switched off (NDVI
 already carries drought, so VPD double-counts it at CPER); + the top of the
-Tmin ramp; and the full set with both ramps free, for reference.
+Tmin ramp; and the full set with both ramps free, for reference. The
+base_* sets replace the fixed NDVI floor with a per-pixel, per-year one
+(baseline NDVI + a fitted offset; see lue_npp.ndvi_baseline).
 select_fit_set picks one from the LOYO scores. Respiration stays at the R18
 grassland values. LUEmax absorbs the
 NPP->biomass conversion (fANPP and carbon fraction), which can't be fitted
@@ -60,6 +62,7 @@ MET_VARS = ('tmin_c', 'tday_c', 'vpd_pa', 'swrad_mj')
 PARAM_INFO = {
     'lue_max': (1e-3, 1e-4, 5e-3),
     'ndvi_min': (0.1, -0.2, 0.4),
+    'ndvi_offset': (0.1, -0.15, 0.25),
     'tmin_min': (10.0, -25.0, 5.0),
     'tmin_max': (10.0, 5.5, 25.0),
     'vpd_min': (1000.0, 0.0, 2500.0),
@@ -67,6 +70,9 @@ PARAM_INFO = {
 }
 # VPD ramp moved far above any observed VPD, so the VPD scalar is always 1.
 NO_VPD = {'vpd_min': 1e9, 'vpd_max': 1e9 + 1}
+# Per-pixel, per-year NDVI floor = baseline (lue_npp.ndvi_baseline) + ndvi_offset,
+# in place of the single fixed ndvi_min.
+BASELINE = {'baseline': 'early_cummin'}   # chosen 2026-12-14: best LOYO CV, robust to mid-season background loss
 # name: (fitted parameters, fixed overrides of the R18 values)
 FIT_SETS = {
     'lue': (('lue_max',), {}),
@@ -74,6 +80,8 @@ FIT_SETS = {
     'lue_ndvi_novpd': (('lue_max', 'ndvi_min'), NO_VPD),
     'lue_ndvi_tmax_novpd': (('lue_max', 'ndvi_min', 'tmin_max'), NO_VPD),
     'lue_ndvi_tmin_vpd': (('lue_max', 'ndvi_min', 'tmin_min', 'tmin_max', 'vpd_min', 'vpd_max'), {}),
+    'base_novpd': (('lue_max', 'ndvi_offset'), {**NO_VPD, **BASELINE}),
+    'base_tmax_novpd': (('lue_max', 'ndvi_offset', 'tmin_max'), {**NO_VPD, **BASELINE}),
 }
 _BPLUT_FIELDS = {f.name for f in dataclasses.fields(ln.BPLUT)}
 
@@ -236,7 +244,8 @@ def build_plot_years(clips, ndvi_long, met, attrs):
     mat = np.array([attrs.loc[i, f'mat_{y}'] for i, y in zip(clips['Id'], clips['Year'])], float)
 
     day = np.arange(1, 367)
-    upto = day[None, :] <= clips['clip_doy'].values[:, None]
+    n_days = np.where(pd.to_datetime(clips['Year'].astype(str) + '-12-31').dt.dayofyear == 366, 366, 365)
+    upto = day[None, :] <= np.minimum(clips['clip_doy'].values, n_days)[:, None]
     ok = np.isfinite(mat)
     for k in arr:
         ok &= ~(upto & ~np.isfinite(arr[k])).any(axis=1)
@@ -252,21 +261,54 @@ def build_plot_years(clips, ndvi_long, met, attrs):
 def default_params(base=BASE_BIOME):
     p = dataclasses.asdict(ln.BPLUT_TABLE[base])
     p['ndvi_min'] = ln.NDVI_MIN
+    p['ndvi_offset'] = 0.0
     return p
 
 
-def model_kwargs(params, base=BASE_BIOME, name=CAL_BIOME):
+def baseline_from_array(ndvi, method, doy_end=ln.EARLY_DOY_END):
+    """lue_npp.ndvi_baseline for a (n, 366) array of plot-years (NaN-padded
+    past Dec 31 in non-leap years). Returns (n, 1), or (n, 366) for
+    'early_late', so it broadcasts against ndvi."""
+    if method == 'early_median':
+        return np.nanmedian(ndvi[:, :doy_end], axis=1)[:, None]
+    if method == 'early_cummin':
+        b0 = np.nanmedian(ndvi[:, :doy_end], axis=1)[:, None]
+        after = np.where(np.arange(ndvi.shape[1])[None, :] >= doy_end, np.nan_to_num(ndvi, nan=np.inf), np.inf)
+        return np.minimum(b0, np.minimum.accumulate(after, axis=1))
+    if method == 'early_late':
+        n = np.isfinite(ndvi).sum(axis=1)                       # 365 or 366
+        b0 = np.nanmedian(ndvi[:, :doy_end], axis=1)
+        day = np.arange(1, ndvi.shape[1] + 1)
+        late = np.where(day[None, :] >= ln.LATE_DOY_START, ndvi, np.nan)
+        b1 = np.nanmedian(late, axis=1)
+        d0, d1 = (1 + doy_end) / 2.0, (ln.LATE_DOY_START + n) / 2.0
+        w = np.clip((day[None, :] - d0) / (d1 - d0)[:, None], 0, 1)
+        return b0[:, None] + w * (b1 - b0)[:, None]
+    if method == 'p05':
+        return np.nanpercentile(ndvi, 5, axis=1)[:, None]
+    raise ValueError(f'unknown baseline method: {method!r}')
+
+
+def model_kwargs(params, base=BASE_BIOME, name=CAL_BIOME, baseline=None):
     """herb_production_daily keyword arguments for a parameter dict, so the map
-    run and the plot fit go through the same code (cover=None, pure grassland)."""
+    run and the plot fit go through the same code (cover=None, pure grassland).
+    If params has a 'baseline' method, `baseline` (from lue_npp.ndvi_baseline
+    on the same NDVI) is required and the FPAR floor is baseline + ndvi_offset."""
     p = dataclasses.replace(ln.BPLUT_TABLE[base],
                             **{k: float(v) for k, v in params.items() if k in _BPLUT_FIELDS})
-    return {'bplut': {name: p}, 'pft_biome': {'pfg': name},
-            'fpar_fn': ln.linear_fpar(float(params.get('ndvi_min', ln.NDVI_MIN)))}
+    if params.get('baseline'):
+        if baseline is None:
+            raise ValueError(f"params use a '{params['baseline']}' NDVI baseline; pass baseline=")
+        fpar_fn = ln.baseline_fpar(baseline, float(params['ndvi_offset']))
+    else:
+        fpar_fn = ln.linear_fpar(float(params.get('ndvi_min', ln.NDVI_MIN)))
+    return {'bplut': {name: p}, 'pft_biome': {'pfg': name}, 'fpar_fn': fpar_fn}
 
 
 def daily_agb(py, params, base=BASE_BIOME, clip='daily'):
     """(n, 366) daily aboveground production, kg/ha/day."""
-    kw = model_kwargs(params, base)
+    b = baseline_from_array(py.ndvi, params['baseline']) if params.get('baseline') else None
+    kw = model_kwargs(params, base, baseline=b)
     p = kw['bplut'][CAL_BIOME]
     t = ln.mod17_daily(py.ndvi, py.tmin_c, py.tday_c, py.vpd_pa, py.swrad_mj, p, fpar_fn=kw['fpar_fn'])
     npp = ln.npp_from_terms(t['psn_net'], 0.0, clip=clip)
@@ -329,6 +371,12 @@ def loyo(py, y, names, base=BASE_BIOME, start=None, fixed=None):
         oof[~tr] = predict(py.subset(~tr), p, base)
         rows.append({'held_out': int(yr), **{k: p[k] for k in names}})
     return oof, pd.DataFrame(rows)
+
+
+def loyo_set(py, y, key, base=BASE_BIOME, start=None):
+    """loyo() for a named entry of FIT_SETS."""
+    names, fixed = FIT_SETS[key]
+    return loyo(py, y, names, base, start, fixed)
 
 
 def loyo_scale(x, y, years):
@@ -402,4 +450,4 @@ def calibration_record(params, key, base=BASE_BIOME, **extra):
     fit set used and which parameters it fitted or fixed."""
     names, fixed = FIT_SETS[key]
     return {'base_biome': base, 'fit_set': key, 'fitted': list(names), 'fixed': dict(fixed),
-            'params': {k: float(v) for k, v in params.items()}, **extra}
+            'params': {k: (v if isinstance(v, str) else float(v)) for k, v in params.items()}, **extra}

@@ -50,7 +50,7 @@ Shared code:
 - `util_funcs.py`: SOS, base biomass, RAP smoothing, utilization, pasture and exclosure masks, grazing records.
 - `rap_funcs.py`: Earth Engine downloads (RAP 16-day NPP, RAP cover, RAP MAT, 3DEP elevation, UMT GPP), NPP→biomass conversion, and the RAP API client.
 - `../production/lue_npp.py`: our reimplementation of RAP production. It covers Robinson 2019 NDVI unmixing, MOD17-Landsat (Robinson 2018 parameters and SI equations), gridMET loading, and aggregation to RAP's 16-day periods. Tests: `python test_lue_npp.py` from `production/`.
-- `../production/lue_calibrate.py`: CPER calibration of that model (plot-year assembly, nested fit sets, leave-one-year-out CV, RAP and iAPAR baselines, plot-polygon means from grids). Its inputs are in `data/training/lue/`: plot elevation and RAP MAT, gridMET 2014–2022, and RAP 16-day production per plot, all built with Earth Engine. Tests: `python test_lue_calibrate.py`.
+- `../production/lue_calibrate.py`: CPER calibration of that model (plot-year assembly, nested fit sets, leave-one-year-out CV, RAP and iAPAR baselines, plot-polygon means from grids). Its inputs are in `data/training/lue/`: plot elevation and RAP MAT, gridMET 2014–2022, RAP 16-day production per plot, and Landsat NDVI and RAP cover by pasture. All were built with `production/ee_lue_extracts.py` (Earth Engine). Tests: `python test_lue_calibrate.py`.
 - `evenness_funcs.py`: CARM/TRM blocks and comparison dates, Camargo evenness, paired CARM vs TRM tests, block maps.
 - `gps_funcs.py`: GPS grazing windows (deployment spans, missing-week rule), GPS UTM grid, block means, within-pasture correlations and their summary across pasture-years.
 - `prep_gps_grazing.py`: run locally (the source CSVs are on the E: backup drive). Averages weekly grazing time across collared animals and writes `data/ground/grazing/gps_grazing_time_weekly_2016_2018.csv.gz`, which notebook 07 reads.
@@ -69,9 +69,14 @@ Shared code:
   - In the pasture-scale smoke test, pure-grassland production matched RAP to within 0.98–1.08. The partitioned (RAP-method) version was 0.73–0.95. Notebook 09 reports both. The partitioned result depends on how well the HLS NDVI unmixes against RAP cover; check `endmember_ndvi`.
   - The notebook 08 kernel on Atlas may be named `hls_nrt_ee_env` rather than `hls_nrt_gee_env`.
 - **CPER-calibrated production (notebook 10).** `lue16cal` has the same period layout as `rap16`, but only `her`. Notebook 03 can read `uf.lue16cal_path(yr)` in place of `uf.rap16_path(yr)`.
-  - **First fit (local, plot CSV NDVI, 852 caged plot-years 2014–2022).** The selected set is LUEmax 0.00211, NDVI floor 0.187 and Tmin ramp top 22.8 °C, with VPD limitation off.
-    - Leave-one-year-out plot RMSE is 419 kg/ha (r 0.71). That compares with RAP at 495 (r 0.71, bias −173), rescaled RAP 464, the RAP-faithful model 497 and the iAPAR regression 432.
-    - Year means: r 0.88 for the calibrated model, 0.90 for RAP. RAP squeezes the range between wet and dry years; the calibrated model mostly does not.
-  - **Refit before mapping.** Refit on Atlas with `ndvi_source = 'zarr'`: the CSV NDVI is Landsat-MODIS fusion for 2014–2015 and is smoothed differently.
-  - **Late-season growth is unchecked.** Clips are taken in early August, so growth after that is not constrained. The calibrated model puts 300–500 kg/ha after the clip date in some years (2014, 2015, 2017). That matters for utilization late in the season.
-  - **Weakly identified parameter.** `tmin_max` sits above the warmest observed Tmin, so it trades off against LUEmax. Across folds it ranges 18–25 °C while the predictions barely change.
+  - **Current model (`base_novpd`, chosen 2026-12-14).** Two fitted parameters: LUEmax 0.0015 and an NDVI offset of 0.029. VPD limitation is off. The FPAR floor is set per pixel and year, as the `early_cummin` NDVI background plus the offset. That background is the Jan–Mar median NDVI, capped from April on by the lowest NDVI seen since then.
+    - Fit on the plot CSV NDVI (852 caged plot-years, 2014–2022), leave-one-year-out plot RMSE is 397 kg/ha (r 0.74), and year means reach r 0.91 (RMSE 179).
+    - For comparison: RAP 495 (bias −173, year r 0.90), the RAP-faithful model 497, the iAPAR regression 432, and the earlier fixed-floor fit 419.
+    - The fixed-floor fit on zarr NDVI on Atlas (2015–2022) matched the CSV fit, and zarr and CSV NDVI agree for 2015–2022. **Rerun notebook 10 on Atlas** to refit with the baseline and remap.
+  - **Why the baseline.** RAP diverges from our NDVI in 2023–2025 because its cover maps capture a real change in plant community after the 2022 drought. October 2023 CARM VOR hits track RAP's annual cover (r 0.79) and perennial cover (r 0.71), and Russian thistle replaced blue grama in 21N, 22E, 28N, CN and 22W.
+    - Those pastures had a raised dormant NDVI from standing dead thistle and litter. A fixed floor read it as growth, so the 2024 pattern was lost (r 0.24 with Landsat greenness above dormant).
+    - With the baseline, a model driven by Landsat pasture NDVI recovers that pattern (r 0.89) and fits the clips better.
+    - The capped (`early_cummin`) variant handles backgrounds that disappear mid-season, such as thistle blown away by summer 2024.
+    - Evidence: `data/training/lue/cper_pasture_landsat_rapcover_2015_2025.csv` and `cper_pasture_landsat_scenes_2015_2025.csv`, built with `production/ee_lue_extracts.py`.
+  - **Level vs RAP.** The calibrated model keeps the range between wet and dry years that RAP compresses. The 2023 VOR-calibration clips (about 2200–2500 kg/ha) support the calibrated level (about 2600) over RAP (about 1600). The 2024 CPER mean is low (about 330 kg/ha by the Landsat proxy). That is consistent with 2024 NDVI matching 2022, when the clips averaged 363.
+  - **Late-season growth is unchecked.** Clips are taken in early August, so growth after that is not constrained. That matters for utilization late in the season.

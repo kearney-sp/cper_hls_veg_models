@@ -124,6 +124,63 @@ def linear_fpar(ndvi_min=NDVI_MIN, ndvi_max=NDVI_MAX):
     return fpar_fn
 
 
+# Per-pixel, per-year NDVI baseline (CPER calibration). A fixed NDVI floor
+# reads a raised background as growth: after the 2022 drought, pastures where
+# Russian thistle replaced blue grama had dormant NDVI ~0.03 higher (standing
+# dead thistle and litter), which a fixed floor turned into production.
+BASELINE_METHODS = ('early_median', 'early_cummin', 'early_late', 'p05')
+EARLY_DOY_END = 90     # Jan-Mar
+LATE_DOY_START = 305   # Nov-Dec
+
+
+def ndvi_baseline(ndvi, method='early_median', time_dim='date', doy_end=EARLY_DOY_END):
+    """
+    Background NDVI of each pixel for one calendar year of daily NDVI:
+    'early_median' = median over DOY 1..doy_end (dormant season before
+    green-up; snow is smoothed out of the daily series), no time_dim.
+    'early_late' = daily background interpolated linearly from the Jan-Mar
+    median (at its mid-point) to the Nov-Dec median (at its mid-point),
+    constant outside; keeps time_dim. It follows a background that changes
+    through the year, e.g. standing dead thistle in winter 2024 that was gone
+    by summer. Needs the whole year, so not for in-season (incomplete) years.
+    'early_cummin' = the early_median, capped from DOY doy_end+1 on by the
+    running minimum of NDVI since then; keeps time_dim. Identical to
+    early_median while NDVI stays above it, and drops with the background when
+    the background itself falls during the season. Uses only past days, so it
+    works in-season.
+    'p05' = 5th percentile over the whole year, no time_dim.
+    """
+    doy = ndvi[time_dim].dt.dayofyear
+    if method == 'early_median':
+        return ndvi.where(doy <= doy_end, drop=True).median(time_dim, skipna=True)
+    if method == 'early_cummin':
+        b0 = ndvi.where(doy <= doy_end, drop=True).median(time_dim, skipna=True)
+        after = ndvi.where(doy > doy_end).fillna(np.inf)
+        # np.minimum.accumulate, not DataArray.cummin (absent in older xarray)
+        run_min = after.copy(data=np.minimum.accumulate(after.values, axis=after.get_axis_num(time_dim)))
+        return np.minimum(b0, run_min).transpose(time_dim, ...)
+    if method == 'early_late':
+        n = int(doy.max())
+        b0 = ndvi.where(doy <= doy_end, drop=True).median(time_dim, skipna=True)
+        b1 = ndvi.where(doy >= LATE_DOY_START, drop=True).median(time_dim, skipna=True)
+        d0, d1 = (1 + doy_end) / 2.0, (LATE_DOY_START + n) / 2.0
+        w = ((doy - d0) / (d1 - d0)).clip(0, 1)
+        return (b0 + w * (b1 - b0)).transpose(time_dim, ...)
+    if method == 'p05':
+        return ndvi.quantile(0.05, dim=time_dim, skipna=True).drop_vars('quantile')
+    raise ValueError(f'unknown baseline method: {method!r}')
+
+
+def baseline_fpar(baseline, offset, ndvi_max=NDVI_MAX):
+    """FPAR with a per-pixel floor = baseline + offset (offset fitted to clips).
+    baseline must broadcast against the NDVI passed in (e.g. (y, x) against
+    (date, y, x), or (n, 1) against (n, days))."""
+    def fpar_fn(ndvi):
+        return ndvi_to_fpar(ndvi, baseline + offset, ndvi_max)
+    fpar_fn.__name__ = f'ndvi_to_fpar(ndvi_min=baseline+{offset:.4f}, ndvi_max={ndvi_max:.4f})'
+    return fpar_fn
+
+
 def fpar_to_lai(fpar, p):
     """LAI = ln(1 - FPAR) / ln(1 - FPAR_MAX) * LAImax [R18SI eq. 12]."""
     fpar = np.minimum(np.maximum(fpar, FPAR_MIN), FPAR_MAX)
