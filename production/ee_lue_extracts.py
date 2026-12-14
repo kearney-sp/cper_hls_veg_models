@@ -10,6 +10,7 @@ the 2023-2025 RAP divergence diagnosis). Run from production/.
     python ee_lue_extracts.py plot_rap16        OUT_DIR/plots_4326.geojson ../data/training/lue/cper_plot_rap16_2014_2022.csv 2014 2022
     python ee_lue_extracts.py pasture_composites OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_rapcover_2015_2025.csv 2015 2025
     python ee_lue_extracts.py pasture_scenes    OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_scenes_2015_2025.csv 2015 2025
+    python ee_lue_extracts.py tower_scenes      ../data/training/lue/flux/us_xcp_hls_scenes_2018_2024.csv 2018 2024
 
 Outputs:
   plot_elev_mat       3DEP elevation and RAP gridmet-MAT (2014-2025) at each
@@ -24,6 +25,10 @@ Outputs:
   pasture_scenes      Per-scene Landsat 8/9 NDVI by pasture: mean over clear
                       pixels and the clear fraction, for building daily
                       pasture NDVI series independent of the HLS pipeline.
+  tower_scenes        Per-scene HLS v2.0 (L30 + S30) NDVI within 100, 250 and
+                      500 m of the NEON CPER flux tower (AmeriFlux US-xCP):
+                      clear-pixel mean and clear/total pixel counts. Input to
+                      flux_tower.py.
 """
 import csv
 import json
@@ -172,7 +177,50 @@ def cmd_pasture_scenes(pastures_geojson, out_csv, y0, y1):
         out_csv, index=False)
 
 
+TOWER_LONLAT = (-104.7456, 40.8155)   # NEON CPER tower, AmeriFlux US-xCP (pasture 23W)
+TOWER_RADII = (100, 250, 500)         # m
+
+
+def cmd_tower_scenes(out_csv, y0, y1):
+    """Per-scene HLS v2.0 (L30 + S30) NDVI around the US-xCP tower: mean over
+    clear pixels (Fmask bits 1-5: cloud, adjacent, shadow, snow/ice, water)
+    in each buffer radius, with the clear and total pixel counts."""
+    import pandas as pd
+    ee = _ee()
+    pt = ee.Geometry.Point(list(TOWER_LONLAT))
+
+    def per_scene(sensor, nir):
+        def f(img):
+            fm = img.select('Fmask')
+            bad = fm.bitwiseAnd(0b111110).neq(0)
+            nd = img.normalizedDifference([nir, 'B4']).rename('NDVI').updateMask(bad.Not())
+            out = {}
+            for r in TOWER_RADII:
+                g = pt.buffer(r)
+                s = nd.reduceRegion(ee.Reducer.mean().combine(ee.Reducer.count(), sharedInputs=True), g, 30)
+                tot = nd.unmask(0).reduceRegion(ee.Reducer.count(), g, 30)
+                out[f'ndvi_{r}'] = s.get('NDVI_mean')
+                out[f'n_{r}'] = s.get('NDVI_count')
+                out[f'ntot_{r}'] = tot.get('NDVI')
+            return ee.Feature(None, out).set('date', img.date().format('YYYY-MM-dd'), 'sensor', sensor)
+        return f
+
+    rows = []
+    for coll, sensor, nir in [('NASA/HLS/HLSL30/v002', 'HLSL30', 'B5'), ('NASA/HLS/HLSS30/v002', 'HLSS30', 'B8A')]:
+        for yr in range(int(y0), int(y1) + 1):
+            for m0 in (1, 4, 7, 10):
+                end = f'{yr}-{m0 + 3:02d}-01' if m0 < 10 else f'{yr + 1}-01-01'
+                ic = ee.ImageCollection(coll).filterBounds(pt).filterDate(f'{yr}-{m0:02d}-01', end)
+                rows += [ft['properties'] for ft in
+                         ee.FeatureCollection(ic.map(per_scene(sensor, nir))).getInfo()['features']]
+            print(sensor, yr, len(rows), flush=True)
+    d = pd.DataFrame(rows)
+    cols = ['date', 'sensor'] + [f'{k}_{r}' for r in TOWER_RADII for k in ('ndvi', 'n', 'ntot')]
+    d[cols].sort_values(['date', 'sensor']).round(5).to_csv(out_csv, index=False)
+
+
 if __name__ == '__main__':
     cmd, *args = sys.argv[1:]
     {'geojson': cmd_geojson, 'plot_elev_mat': cmd_plot_elev_mat, 'plot_rap16': cmd_plot_rap16,
-     'pasture_composites': cmd_pasture_composites, 'pasture_scenes': cmd_pasture_scenes}[cmd](*args)
+     'pasture_composites': cmd_pasture_composites, 'pasture_scenes': cmd_pasture_scenes,
+     'tower_scenes': cmd_tower_scenes}[cmd](*args)

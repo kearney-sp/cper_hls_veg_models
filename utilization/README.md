@@ -97,3 +97,9 @@ Shared code:
     - Give less weight to utilization before about June. End-of-deployment and end-of-season values are more reliable.
     - We do not calibrate production to HLS biomass or exclosures. That would be circular for utilization, and exclosures do not exist across the wider region.
     - The diagnosis ruled out NDVI smoothing, the Jan–Mar baseline (prior-fall NDVI is always higher) and respiration (about 10%) as causes. The lag comes from the NDVI offset and the low-temperature limit, which the August clips favour.
+  - **Flux-tower check (`production/flux_tower.py`, NEON tower US-xCP in 23W, May 2021–2024).** This compares model GPP with tower GPP, without reference to HLS biomass. NDVI here is HLS within 250 m of the tower from Earth Engine, a proxy for our HLS product.
+    - The calibrated model matches the tower's range between years: 8-day slope 1.12 and r 0.92, at about 1.2× the tower mean, which is within the spread between the two GPP partitioning methods.
+    - RAP's GR_L30 parameters compress that range (slope 0.59). In the 2022 drought they give 271 g C m⁻², against 76 at the tower. This is independent support for the per-pixel baseline.
+    - The calibrated season is late at both ends. It produces 29% of the tower's Apr 1–May 15 GPP, so the spring lag is real, though some early GPP may go below ground. It also runs 1.8× the tower in Aug–Sep, after tower GPP has collapsed.
+    - Refitting the shape to the tower favours a steep VPD ramp (about 2.2–2.85 kPa) and a near-zero offset. That brings spring to 0.44 and Aug–Sep to 1.35 of the tower. The rest of the gap is NDVI itself: it lags photosynthesis in spring and stays green after it stops in late summer.
+    - Data and citation: `data/training/lue/flux/README.md`.
