@@ -108,4 +108,8 @@ Shared code:
       - Adding the tower's VPD ramp hurts the clips (LOYO 431): it penalises warm productive years such as 2019 and 2021. So the tower and the clips disagree about VPD.
       - The clip-fitted LUEmax is 1.21–1.25× the tower-fitted one for every shape. The gap is stable, which is consistent with caged clips against a lightly grazed tower footprint.
       - Not adopted for the maps: it rests on one tower.
+    - **SMAP soil-moisture stress (tested 2026-12-14, not adopted).** SMAP L4 (`NASA/SMAP/SPL4SMGP/008`, 3 pixels over CPER) replaced VPD as a GPP ramp, testing root-zone and surface moisture separately. SMAP L3 surface retrievals agree with L4 surface (r 0.92 in May–Sep). Clip tests used 2015–2022, the SMAP record. On those years the no-stress reference gives LOYO 402 and the tower-offset two-stage 392.
+      - Root zone (0.12–0.20 m³/m³) makes the weekly tower fit worse (LOYO 0.77–1.00 against 0.62) and barely changes Aug–Sep (1.4–1.5× the tower). On the clips, the best version gives 392 with worse year RMSE (205 against 182).
+      - Surface moisture fits the tower at 0.66–0.67 and trims Aug–Sep to 1.3–1.4×. The clips get 403–448.
+      - As with VPD, it raises the already over-predicted wet year 2015 and does not raise 2019 or 2021. Late-season over-production is still unexplained. In-situ soil-moisture sensors at the towers are the next test. gridMET precipitation/ET bucket models were ruled out, to keep inputs independent of precipitation.
     - Data and citation: `data/training/lue/flux/README.md`.
