@@ -102,4 +102,9 @@ Shared code:
     - RAP's GR_L30 parameters compress that range (slope 0.59). In the 2022 drought they give 271 g C m⁻², against 76 at the tower. This is independent support for the per-pixel baseline.
     - The calibrated season is late at both ends. It produces 29% of the tower's Apr 1–May 15 GPP, so the spring lag is real, though some early GPP may go below ground. It also runs 1.8× the tower in Aug–Sep, after tower GPP has collapsed.
     - Refitting the shape to the tower favours a steep VPD ramp (about 2.2–2.85 kPa) and a near-zero offset. That brings spring to 0.44 and Aug–Sep to 1.35 of the tower. The rest of the gap is NDVI itself: it lags photosynthesis in spring and stays green after it stops in late summer.
+    - **Two-stage test (`flux_tower.two_stage`): shape from the tower, LUEmax refit to the clips.**
+      - The tower's offset-only shape (offset 0.021) gives clip LOYO RMSE 391, against 397 for the clip-only fit, and year RMSE 165 against 179: a modest gain.
+      - Adding the tower's VPD ramp hurts the clips (LOYO 431): it penalises warm productive years such as 2019 and 2021. So the tower and the clips disagree about VPD.
+      - The clip-fitted LUEmax is 1.21–1.25× the tower-fitted one for every shape. The gap is stable, which is consistent with caged clips against a lightly grazed tower footprint.
+      - Not adopted for the maps: it rests on one tower.
     - Data and citation: `data/training/lue/flux/README.md`.

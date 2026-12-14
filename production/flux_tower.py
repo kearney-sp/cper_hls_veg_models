@@ -19,6 +19,13 @@ range (8-day slope 1.12, r 0.92), where RAP's GR_L30 parameters compress it
 (slope 0.59). But its season is late: 29% of the tower's Apr 1-May 15 GPP, and
 1.8x the tower in Aug-Sep. Refitting the shape to the tower favours a steep VPD
 ramp (about 2.2-2.85 kPa) and a near-zero NDVI offset.
+
+Two-stage test (two_stage(): shape from the tower, LUEmax refit to the clips):
+- The tower's offset-only shape (offset 0.021) gives clip LOYO RMSE 391,
+  against 397 for the clip-only fit, and year RMSE 165 against 179: a modest gain.
+- Adding the tower's VPD ramp hurts the clips (LOYO 431, year r 0.86). It
+  penalises warm productive years (2019, 2021) and boosts 2015.
+- The clip-fitted LUEmax is 1.21-1.25x the tower-fitted one for every shape.
 """
 import json
 import os
@@ -202,8 +209,6 @@ def shape_table(repo_root, ndvi, met):
     """LOYO skill and seasonal ratios for the current calibration and each SHAPE_SETS refit."""
     tower = load_tower_daily(repo_root)
     obs_d = tower['gpp_tower']
-    spring = lambda s: s[(s.index.month == 4) | ((s.index.month == 5) & (s.index.day <= 15))].loc['2022':'2024'].sum()
-    late = lambda s: s[s.index.month.isin([8, 9])].loc[FIRST_GOOD:].sum()
     cal = load_cal_params(repo_root)
     rows = []
     for name, spec in [('current calibration (no refit)', None)] + list(SHAPE_SETS.items()):
@@ -217,10 +222,90 @@ def shape_table(repo_root, ndvi, met):
                      **{k: p[k] for k in (spec[0] if spec else ())},
                      'loyo_rmse': float(np.sqrt(np.mean((oof - obs) ** 2))),
                      'loyo_r': float(np.corrcoef(oof, obs)[0, 1]),
-                     'spring_ratio_2022_24': spring(full) / spring(obs_d),
-                     'aug_sep_ratio': late(full) / late(obs_d),
+                     'spring_ratio_2022_24': _spring(full) / _spring(obs_d),
+                     'aug_sep_ratio': _late(full) / _late(obs_d),
                      'annual_ratio_2022_24': full.loc['2022':'2024'].sum() / obs_d.loc['2022':'2024'].sum()})
     return pd.DataFrame(rows).set_index('model')
+
+
+TWO_STAGE_SHAPES = ('lue + offset', 'lue + offset + Tmin ramp', 'lue + offset + VPD ramp',
+                    'lue + offset + Tmin + VPD')
+
+
+def _spring(s):
+    """Apr 1-May 15 total over 2022-2024."""
+    return s[(s.index.month == 4) | ((s.index.month == 5) & (s.index.day <= 15))].loc['2022':'2024'].sum()
+
+
+def _late(s):
+    """Aug-Sep total over the well-measured period."""
+    return s[s.index.month.isin([8, 9])].loc[FIRST_GOOD:].sum()
+
+
+def two_stage(repo_root, ndvi, met, shape_names=TWO_STAGE_SHAPES, py=None):
+    """
+    Two-stage calibration: shape from the tower, level from the clips.
+
+    Stage 1 fits each SHAPE_SETS entry in `shape_names` to weekly tower GPP
+    (all years), keeping everything except lue_max. Stage 2 refits lue_max
+    only to the caged CARM clips (plot CSV NDVI, 2014-2022 unless `py` is
+    given), with leave-one-year-out CV. The clip-only calibration (FIT_SETS
+    'base_novpd') is the reference row. The tower never sees the clips, so
+    the clip CV stays a fair test.
+
+    Returns (summary DataFrame by model, year-mean DataFrame of observed and
+    LOYO-predicted clip biomass).
+    """
+    tower = load_tower_daily(repo_root)
+    tw = tower['gpp_tower']
+    if py is None:
+        py = lc.build_plot_years(lc.load_clips(repo_root), lc.load_plot_ndvi_csv(repo_root),
+                                 lc.load_met(repo_root), lc.load_plot_attrs(repo_root))
+    y = py.meta['biomass'].values
+    yrs = py.meta['Year'].values
+    clip = pd.read_csv(_path(repo_root, lc.CLIP_CSV))[['Id', 'Year', 'AG', 'Total_Biomass']]
+    ag = py.meta[['Id', 'Year']].merge(clip, on=['Id', 'Year'], how='left')
+    ag_q = pd.qcut((ag['AG'] / ag['Total_Biomass']).rank(method='first'), 4,
+                   labels=['Q1', 'Q2', 'Q3', 'Q4']).values
+
+    specs = [('clip-only (current)', None)]
+    for name in shape_names:
+        shp, _, _ = fit_shape(repo_root, ndvi, met, *SHAPE_SETS[name], loyo=False)
+        specs.append(('tower: ' + name.replace('lue + ', ''), shp))
+
+    rows, years = [], {'obs': pd.Series(y).groupby(yrs).mean()}
+    for name, shp in specs:
+        if shp is None:
+            names, fixed = lc.FIT_SETS['base_novpd']
+            tower_lue = np.nan
+        else:
+            names, fixed = ('lue_max',), {k: v for k, v in shp.items() if k != 'lue_max'}
+            tower_lue = shp['lue_max']
+        p, _ = lc.fit(py, y, names, fixed=fixed)
+        oof, _ = lc.loyo(py, y, names, fixed=fixed)
+        d = lc.daily_agb(py, p)
+        pin = lc.cum_to_doy(d, py.meta['clip_doy'].values)
+        season = lc.cum_to_doy(d, np.full(len(py), 366)).mean()
+        ym = pd.DataFrame({'y': y, 'o': oof, 'Year': yrs}).groupby('Year').mean()
+        years[name] = ym['o']
+        g = model_gpp(p, ndvi, met)
+        bq = pd.Series(pin - y).groupby(ag_q).mean()
+        rows.append({'model': name, 'lue_clip': p['lue_max'], 'lue_tower': tower_lue,
+                     'clip_to_tower_lue': p['lue_max'] / tower_lue,
+                     **{k: p[k] for k in ('ndvi_offset', 'vpd_min', 'vpd_max', 'tmin_min', 'tmin_max')},
+                     'insample_rmse': float(np.sqrt(np.mean((pin - y) ** 2))),
+                     'loyo_rmse': float(np.sqrt(np.mean((oof - y) ** 2))),
+                     'loyo_r': float(np.corrcoef(oof, y)[0, 1]),
+                     'year_r': float(np.corrcoef(ym['o'], ym['y'])[0, 1]),
+                     'year_rmse': float(np.sqrt(((ym['o'] - ym['y']) ** 2).mean())),
+                     'plots_may15': lc.cum_to_doy(d, np.full(len(py), 135)).mean(),
+                     'plots_jun01': lc.cum_to_doy(d, np.full(len(py), 152)).mean(),
+                     'plots_season': season, 'plots_post_clip_share': 1 - pin.mean() / season,
+                     'tower_annual_ratio_2022_24': g.loc['2022':'2024'].sum() / tw.loc['2022':'2024'].sum(),
+                     'tower_spring_ratio': _spring(g) / _spring(tw),
+                     'tower_aug_sep_ratio': _late(g) / _late(tw),
+                     'clip_bias_ag_q1': bq['Q1'], 'clip_bias_ag_q4': bq['Q4']})
+    return pd.DataFrame(rows).set_index('model'), pd.DataFrame(years)
 
 
 if __name__ == '__main__':
@@ -235,3 +320,6 @@ if __name__ == '__main__':
     for k in ('annual', 'eight_day', 'timing'):
         print(f'\n== {k}\n', res[k].round(3).to_string())
     print('\n== shape refits to the tower (weekly, leave one year out)\n', shape_table(root, ndvi, met).round(4).to_string())
+    summ, yrs = two_stage(root, ndvi, met)
+    print('\n== two-stage: tower shape, clip LUE (clip LOYO)\n', summ.T.to_string(float_format=lambda v: f'{v:.4g}'))
+    print('\n== two-stage: clip year means, observed vs LOYO\n', yrs.round(0).to_string())
