@@ -87,3 +87,13 @@ Shared code:
     - Evidence: `data/training/lue/cper_pasture_landsat_rapcover_2015_2025.csv` and `cper_pasture_landsat_scenes_2015_2025.csv`, built with `production/ee_lue_extracts.py`.
   - **Level vs RAP.** The calibrated model keeps the range between wet and dry years that RAP compresses. The 2023 VOR-calibration clips (about 2200–2500 kg/ha) support the calibrated level (about 2600) over RAP (about 1600). The 2024 CPER mean is low (about 330 kg/ha by the Landsat proxy). That is consistent with 2024 NDVI matching 2022, when the clips averaged 363.
   - **Late-season growth is unchecked.** Clips are taken in early August, so growth after that is not constrained. That matters for utilization late in the season.
+  - **It estimates standing crop, not gross production.** The August clips measure current-year biomass still standing in August. Early growth that has senesced, shattered or decayed by then, such as cheatgrass, is partly missing from them.
+    - The calibration therefore credits little spring greenness. In plots with the most annual grass the model over-predicts the clips (+103 kg/ha in the top quartile of annual-grass share), and in plots with the least it under-predicts (−110).
+    - `lue16cal` is best read as "production still standing in August". That pairs naturally with HLS standing biomass.
+    - A decay term (August standing crop = daily production decayed by a daily rate *k*) fits the clips better and removes the annual-grass bias. But the clips alone cannot determine *k*. Fitted freely, it implies gross production about three times the August standing crop, so it was not adopted.
+  - **Spring utilization is unreliable.** By May 15 the calibrated model has produced about 70 kg/ha, while HLS biomass has gained about 200 kg/ha since start of season. This is true both in exclosures and in pastures before the herds arrive. RAP is in between at about 150.
+    - In the `lue16cal` run, removal is therefore negative on 62% of pasture-days in April and 87% in May (RAP: 34% and 67%). From July on it is almost never negative.
+    - It is not known which side is wrong. HLS biomass may also be off in spring, and there is no spring standing-biomass data to check against.
+    - Give less weight to utilization before about June. End-of-deployment and end-of-season values are more reliable.
+    - We do not calibrate production to HLS biomass or exclosures. That would be circular for utilization, and exclosures do not exist across the wider region.
+    - The diagnosis ruled out NDVI smoothing, the Jan–Mar baseline (prior-fall NDVI is always higher) and respiration (about 10%) as causes. The lag comes from the NDVI offset and the low-temperature limit, which the August clips favour.
