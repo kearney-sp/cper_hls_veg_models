@@ -1,6 +1,6 @@
 # LUE production model at CPER: calibration, RAP cover, and lessons learned
 
-*Status as of 2026-12-15. Branch `utilization_poc`.*
+*Status as of 2026-12-15. Branch `utilization_poc`. Section 4 (transferring the NDVI floor, two-branch floor) added 2026-12-15.*
 
 We reimplemented the Rangeland Analysis Platform (RAP) production model on our own daily HLS NDVI. The aim is for production and standing biomass to come from the same NDVI, which removes the mismatch between RAP and HLS in the utilization estimates. We then calibrated the model to caged clip biomass at CPER.
 
@@ -196,6 +196,8 @@ Fixes tried, none adopted:
 
 All of these stay within the project's design constraints: inputs available over broad areas, no dependence on exclosures, and no calibration to HLS standing biomass, which would be circular.
 
+Section 4 traces the spring lag to the NDVI floor's structure and tests a fix.
+
 **7. Effect on utilization (`lue16cal` vs RAP).**
 
 Better with `lue16cal`:
@@ -214,6 +216,136 @@ Worse with `lue16cal`:
 ### Caveat
 
 The calibrated model drops RAP's split between annual and perennial grass. If that split matters later, for example in cheatgrass or Russian thistle pastures, the partitioned path would need its level gap fixed first.
+
+## 4. Transferring the NDVI floor beyond CPER
+
+The floor has two parts. The baseline (`early_cummin`) is computed from each pixel's own NDVI, so it transfers anywhere. The offset (0.031) was fitted to CPER clips. These tests ask how to set the offset where there are no clips, either with no ground data or with a few years of flux tower GPP.
+
+**Scripts.** The tests are in [`floor_tests/`](floor_tests/): `test1`–`test4b`, with output tables in `floor_tests/results/`. Each runs in a few minutes or less with the `hls_nrt_env` Python.
+
+**Data used.** All tests ran locally on two sources, not the zarr:
+
+- **Plot NDVI:** the iAPAR CSV, 2014–2022. A clip-only fit with it gives offset 0.029, against 0.031 on the zarr.
+- **Tower NDVI:** the Earth Engine HLS proxy within 250 m of US-xCP. Tower GPP is the mean of the night-time and daytime partitioned estimates, with usable data from May 2021 to 2024.
+
+### 4a. The clips barely constrain the offset, but the offset sets the timing
+
+The offset was fixed on a grid, with LUEmax refitted to the clips each time and scored by leave-one-year-out CV.
+
+| Offset | Clip CV RMSE | Tower spring ratio | Tower Aug–Sep ratio | Plot production by May 15 (kg/ha) |
+|---|---|---|---|---|
+| 0.000 | 400 | 0.53 | 2.03 | 103 |
+| 0.010 | 395 | 0.43 | 1.96 | 90 |
+| 0.025 | **390** | 0.32 | 1.84 | 74 |
+| 0.040 | 393 | 0.23 | 1.70 | 60 |
+| 0.060 | 410 | 0.14 | 1.54 | 43 |
+
+- **The clips can't pin the offset.** Anything from 0.01 to 0.04 is within 1% of the best clip error. A fixed 0.025 also scored better than fitting the offset freely (CV RMSE 397), whose value ranged from 0.023 to 0.037 depending on the year left out.
+- **The offset controls timing.** Across that flat range, spring production and the tower spring ratio both fall by about a third. The offset matters for in-season utilization, not for annual totals.
+
+### 4b. Scaling the offset to a per-pixel NDVI statistic doesn't help at CPER
+
+Each candidate set offset = k × statistic, with k and LUEmax fitted. The candidates were:
+
+- dormant-season NDVI standard deviation;
+- dormant-season NDVI p90 − p50;
+- baseline level;
+- season amplitude;
+- climatological amplitude.
+
+All landed within ±1% of the constant-offset CV RMSE (396–400 against 397). CPER can't tell these rules apart, because the clips don't constrain the offset in the first place.
+
+One interpretable result: 0.03 is about 2.6× the dormant-season NDVI standard deviation at the plots, and the tower's 0.021 is about 1.5–1.9× the raw-scene dormant spread. "About two standard deviations of noise above the background" is a plausible meaning of the offset, but only a multi-site test can confirm it.
+
+### 4c. The tower shows spring/fall hysteresis
+
+The simplest tower estimator regresses weekly GPP / (PAR × Tmin scalar) on NDVI above baseline, then takes the x-intercept: the NDVI above baseline at which GPP reaches zero. With VPD off, that is the model's floor offset.
+
+| Tower estimator | Offset |
+|---|---|
+| Full fit (LUEmax + offset), all years pooled | 0.021 |
+| Full fit, single years | 0.024 to 0.087, with LUEmax swinging 3× to compensate |
+| NDVI above baseline when GPP reaches 10% of peak | 0.003 to 0.038 |
+| x-intercept, spring branch (before the GPP peak) | **−0.018 to −0.028** |
+| x-intercept, fall branch (after the GPP peak) | **+0.024 to +0.028** |
+
+The two branches disagree:
+
+- **Spring:** GPP is already positive when NDVI is still at the baseline.
+- **Fall:** GPP reaches zero while NDVI is still about 0.025 above the baseline.
+
+No single offset fits both. The clip value of 0.03 essentially matches the fall branch. That is why the constant-offset model lags in spring and over-runs in Aug–Sep, and no single offset fixed it.
+
+**Lesson for tower sites.** A single tower year doesn't identify the offset, because it trades off against LUEmax. Pool three or more years, including at least one full spring.
+
+### 4d. A two-branch floor
+
+The floor switches between a spring offset and a fall offset:
+
+> floor_t = baseline_t + o_spring × (1 − w_t) + o_fall × w_t
+
+Here w_t, from 0 to 1, is a senescence weight computed from past days only, so the floor also works in-season. Two rules for w were tested:
+
+- **slope:** w = clip(0.5 − (NDVI_t − NDVI_t−14) / (2ε), 0, 1). w is 0 while NDVI is rising and 1 while it is falling. A monsoon re-green returns to the spring branch.
+- **peak:** w = clip((running max of NDVI since Apr 1 − NDVI_t) / δ, 0, 1).
+
+Jan–Mar (the baseline window) always uses the fall branch, so a negative spring offset can't create winter production.
+
+Two calibrations were run for each rule:
+
+- **Clip-only:** LUEmax, o_spring and o_fall fitted to the clips.
+- **Two-stage:** both offsets fitted to tower GPP, then LUEmax refitted to the clips.
+
+| Floor | Calibrated on | o_spring | o_fall | Clip CV RMSE | Year RMSE | Tower CV RMSE | Plots by May 15 (kg/ha) | Clip bias: low / high annual grass (kg/ha) | Tower spring ratio | Tower Aug–Sep ratio |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Constant (current) | clips | 0.029 | = | 397 | 179 | — | 70 | −110 / +103 | 0.30 | 1.80 |
+| Constant | tower → clips | 0.021 | = | 391 | 165 | 0.62 | 79 | −85 / +115 | 0.35 | 1.88 |
+| Peak, δ 0.02 | clips | −0.012 | 0.081 | 385 | 169 | — | 137 | −47 / +32 | 0.75 | 1.13 |
+| Peak, δ 0.02 | tower → clips | −0.044 | 0.10* | 378 | 156 | 0.48 | 181 | +13 / +9 | 1.14 | 0.91 |
+| **Slope, ε 0.01** | clips | −0.021 | 0.10* | 377 | 157 | — | 148 | −41 / +29 | 0.79 | 1.28 |
+| **Slope, ε 0.01** | tower → clips | −0.037 | 0.10* | **370** | **141** | **0.40** | 164 | −15 / +32 | 0.92 | 1.30 |
+
+\* At the upper bound. During decline, the fall branch effectively switches production off.
+
+The clip bias columns are for the lowest and highest quartiles of annual-grass share. Tower ratios are model ÷ tower at the clip-fitted level, so they include the clip/tower level gap.
+
+**Findings:**
+
+- **Clips and tower agree on the structure.** The clips, fitted alone, choose a negative spring offset and a much higher fall offset in every fold (slope rule: o_spring −0.030 to −0.006). That is the same pattern the tower shows in 4c.
+- **Better on every score:**
+  - Best clip CV RMSE yet: 370 two-stage, 377 clip-only, against 397.
+  - Year RMSE falls from 179 to 141.
+  - Tower CV RMSE falls from 0.62 to 0.40.
+  - The clip/tower LUEmax ratio falls from 1.25 to about 1.18.
+- **The annual-grass bias largely disappears.** It goes from −110 / +103 to about −15 / +30, without the unidentified decay rate of the earlier decay-term variant.
+- **Spring production at the plots roughly doubles by May 15**, from 70 to 150–180 kg/ha. Exclosure HLS biomass gain by mid-May was about 200 kg/ha, so this should cut the spring negative removal in utilization (not yet tested). Annual totals fall by about 12% (1350 to 1190 kg/ha at the plots), because production during fall decline is cut.
+- **Slope beats peak.** Slope has the best clip and tower scores, and it passes the phantom-production check below, which peak fails.
+
+**Risk checks** (synthetic NDVI at the plots, clip-fitted parameters):
+
+| Check | Constant | Peak, δ 0.02 | Slope, ε 0.01 |
+|---|---|---|---|
+| Annual production on a pixel that never greens (flat at baseline), kg/ha | 12 | **171** | 12 |
+| Same, with smoothed noise (SD 0.012) | 12 | 61 | 33 |
+| Production lost to a June grazing drop of 0.02 / 0.05 NDVI | 13% / 30% | 13% / 29% | 12% / 27% |
+| Production lost to a season-long decline of 0.03 / 0.06 NDVI (Jun–Sep) | 10% / 18% | 8% / 15% | 9% / 15% |
+
+The two-branch floor doesn't make production more sensitive to grazing-driven NDVI loss than the constant floor. Every variant still reads part of grazing removal as lost production; that is a property of NDVI-driven production in general.
+
+**Caveats:**
+
+- **In-season use.** The slope rule's 14-day backward difference was run on NDVI that was smoothed with a centred window. Before relying on it in-season, check how the zarr smoother behaves at the end of the record.
+- **Fall offset.** It sits at the bound (0.1), so the fall branch could simply be a hard off-switch.
+- **Not yet in maps or utilization.** The zarr refit, maps and utilization rerun haven't been done. Neither has a check of grazed versus exclosure pixels on real data, which would use exclosures as a diagnostic, not for calibration.
+
+### 4e. Implications for new areas
+
+- **No ground data.** Use the per-pixel baseline plus the CPER offsets:
+  - constant floor: about 0.025;
+  - slope two-branch floor: about −0.02 / 0.1.
+
+  Clip error is insensitive to the offset within a wide range, so the main transfer risks are the level (LUEmax and the GPP → biomass conversion) and whether the Jan–Mar dormant window holds. That window will fail where vegetation is green in winter (cool-season grasses, winter annuals, cheatgrass) and where snow persists.
+- **Tower sites.** Pool three or more years and estimate the spring and fall branches separately. The branch x-intercepts are a cheap estimator that needs no model fitting. A network of grassland towers could map how the two offsets vary across the Great Plains. Sites with both clips and a tower (LTAR) can repeat the CPER two-stage test.
 
 ## References
 
