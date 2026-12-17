@@ -1,0 +1,9 @@
+source,metric,role,n_pasture_years,df,t,p_ols,partial_r,p_perm,partial_r_ci_lo,partial_r_ci_hi,diff_vs_biomass,diff_ci_lo,diff_ci_hi,p_boot_diff
+lue16cal,util_total,utilization,30,17,2.1544,0.0458,0.4631,0.0168,-0.3071,0.6076,0.2277,-0.1565,0.6389,0.272
+lue16cal,removal,utilization component,30,17,1.0759,0.297,0.2525,0.2218,-0.2203,0.5167,0.0171,-0.3911,0.7888,0.857
+lue16cal,cum_prod,negative control,30,17,0.0367,0.9712,0.0089,0.9612,-0.2582,0.6324,-0.2265,-0.8947,1.3419,0.713
+HLS,Biomass,baseline (broad-area),30,17,0.9987,0.3319,0.2354,0.3549,-0.7536,0.7176,,,,
+HLS,Biomass_rel_excl,reference (needs exclosures),30,17,2.574,0.0197,0.5296,0.0562,-0.6157,0.8389,0.2941,0.0725,0.3653,0.006
+rap16,util_total,utilization,30,17,0.8357,0.4149,0.1986,0.2871,-0.7034,0.8508,-0.0368,-0.1517,0.3115,0.982
+rap16,removal,utilization component,30,17,0.2492,0.8062,0.0603,0.7237,-0.7138,0.5874,-0.1751,-0.3109,0.1348,0.413
+rap16,cum_prod,negative control,30,17,-1.0006,0.3311,-0.2358,0.1522,-0.6529,0.2389,-0.4712,-1.2623,0.5732,0.659
