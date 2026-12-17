@@ -11,6 +11,8 @@ the 2023-2025 RAP divergence diagnosis). Run from production/.
     python ee_lue_extracts.py pasture_composites OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_rapcover_2015_2025.csv 2015 2025
     python ee_lue_extracts.py pasture_scenes    OUT_DIR/pastures_4326.geojson ../data/training/lue/cper_pasture_landsat_scenes_2015_2025.csv 2015 2025
     python ee_lue_extracts.py tower_scenes      ../data/training/lue/flux/us_xcp_hls_scenes_2018_2024.csv 2018 2024
+    python ee_lue_extracts.py tower_scenes      ../data/training/lue/flux/ars_15e_hls_scenes_2016_2024.csv 2016 2024 15E
+    python ee_lue_extracts.py tower_scenes      ../data/training/lue/flux/ars_10s_hls_scenes_2016_2024.csv 2016 2024 10S
 
 Outputs:
   plot_elev_mat       3DEP elevation and RAP gridmet-MAT (2014-2025) at each
@@ -26,9 +28,9 @@ Outputs:
                       pixels and the clear fraction, for building daily
                       pasture NDVI series independent of the HLS pipeline.
   tower_scenes        Per-scene HLS v2.0 (L30 + S30) NDVI within 100, 250 and
-                      500 m of the NEON CPER flux tower (AmeriFlux US-xCP):
-                      clear-pixel mean and clear/total pixel counts. Input to
-                      flux_tower.py.
+                      500 m of a CPER flux tower (TOWERS: US-xCP by default,
+                      or the USDA-ARS towers 15E and 10S): clear-pixel mean
+                      and clear/total pixel counts. Input to flux_tower.py.
 """
 import csv
 import json
@@ -177,17 +179,24 @@ def cmd_pasture_scenes(pastures_geojson, out_csv, y0, y1):
         out_csv, index=False)
 
 
-TOWER_LONLAT = (-104.7456, 40.8155)   # NEON CPER tower, AmeriFlux US-xCP (pasture 23W)
+# Flux tower locations (lon, lat). US-xCP: NEON CPER tower (pasture 23W).
+# 15E and 10S: USDA-ARS CARM pair (TRM and AGM "Nighthawk"), converted from
+# EPSG:32613 (520230, 4520250) and (519619, 4521051) in hls_nrt's
+# data/ground/EC_Tower_Locations19_20.csv.
+TOWERS = {'US-xCP': (-104.7456, 40.8155),
+          '15E': (-104.76006, 40.83303),
+          '10S': (-104.76728, 40.84026)}
+TOWER_LONLAT = TOWERS['US-xCP']
 TOWER_RADII = (100, 250, 500)         # m
 
 
-def cmd_tower_scenes(out_csv, y0, y1):
-    """Per-scene HLS v2.0 (L30 + S30) NDVI around the US-xCP tower: mean over
-    clear pixels (Fmask bits 1-5: cloud, adjacent, shadow, snow/ice, water)
-    in each buffer radius, with the clear and total pixel counts."""
+def cmd_tower_scenes(out_csv, y0, y1, site='US-xCP'):
+    """Per-scene HLS v2.0 (L30 + S30) NDVI around a flux tower (TOWERS key):
+    mean over clear pixels (Fmask bits 1-5: cloud, adjacent, shadow, snow/ice,
+    water) in each buffer radius, with the clear and total pixel counts."""
     import pandas as pd
     ee = _ee()
-    pt = ee.Geometry.Point(list(TOWER_LONLAT))
+    pt = ee.Geometry.Point(list(TOWERS[site]))
 
     def per_scene(sensor, nir):
         def f(img):
